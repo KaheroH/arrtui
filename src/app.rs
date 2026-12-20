@@ -51,6 +51,8 @@ pub enum Msg {
     Releases(u64, Result<Vec<Release>, String>),
     /// A monitor toggle, search, grab or delete finished; the Media data it touched is reloaded.
     Changed(Result<String, String>),
+    Metrics(Result<crate::metrics::Sample, String>),
+    Counters(ServiceId, Result<crate::metrics::Counters, String>),
 }
 
 /// Charts take new data at most this often. Every change is a new image (re-encoded, and over
@@ -66,6 +68,7 @@ pub struct ChartSnaps {
     logs: HashMap<Option<ServiceId>, (Instant, DateTime<Local>, Rates)>,
     by_service: Option<(Instant, DateTime<Local>, HashMap<ServiceId, Rates>)>,
     sab: Option<(Instant, DateTime<Local>, Vec<f64>)>,
+    metrics: Option<(Instant, DateTime<Local>, crate::metrics::AllSeries)>,
 }
 
 /// Whether a snapshot gets replaced: when older than `CHART_REFRESH`, or when it holds nothing
@@ -173,6 +176,8 @@ pub struct Dash {
     pub table: TableState,
     pub scroll: u16,
     pub last: Option<Instant>,
+    /// The detail shows the host (the parent of every service) instead of the selected service.
+    pub host: bool,
 }
 
 pub struct SearchState {
@@ -304,6 +309,7 @@ pub struct App {
     /// SABnzbd speed samples (KB/s), one per 5 s, last hour.
     pub sab_speed: VecDeque<(DateTime<Local>, f64)>,
     pub charts: ChartSnaps,
+    pub metrics: crate::metrics::Metrics,
 }
 
 /// Move a selection by `delta` within `len` items, clamped.
@@ -349,6 +355,7 @@ impl App {
             poster_order: VecDeque::new(),
             sab_speed: VecDeque::new(),
             charts: ChartSnaps::default(),
+            metrics: Default::default(),
             logs: LogState {
                 store: Store::new(20_000),
                 grouped: true,
@@ -403,6 +410,85 @@ impl App {
         });
         self.refresh_dashboard();
         self.start_speed_sampler();
+        self.start_metrics_samplers();
+    }
+
+    /// Units and host every `SAMPLE_EVERY`, API counters every `COUNTERS_EVERY`.
+    fn start_metrics_samplers(&mut self) {
+        use crate::metrics::{COUNTERS_EVERY, SAMPLE_EVERY};
+        let tx = self.tx.clone();
+        let paths = self.cfg.disk_paths.clone();
+        spawn_action("metrics_sampler", async move {
+            let mut tick = tokio::time::interval(SAMPLE_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if tx.send(Msg::Metrics(crate::metrics::sample(&paths).await)).is_err() {
+                    break;
+                }
+            }
+        });
+        if let Some(e) = &self.clients.key_error {
+            tracing::info!(reason = %e, "API counters not sampled: no API key");
+            return;
+        }
+        let tx = self.tx.clone();
+        let clients = self.clients.clone();
+        spawn_action("counters_sampler", async move {
+            let mut tick = tokio::time::interval(COUNTERS_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let mut jobs = Vec::new();
+                for id in ServiceId::ALL {
+                    let (c, tx) = (clients.clone(), tx.clone());
+                    jobs.push(tokio::spawn(tracing::Instrument::in_current_span(async move {
+                        let r = match id.api() {
+                            ApiKind::Arr(_) => match c.arr.get(&id) {
+                                Some(a) => a.counters().await,
+                                None => return,
+                            },
+                            ApiKind::Sabnzbd => match &c.sab {
+                                Some(s) => s.counters().await,
+                                None => return,
+                            },
+                            ApiKind::Jellyfin => match &c.jellyfin {
+                                Some(j) => j.counters().await,
+                                None => return,
+                            },
+                            // Seerr's /request/count answers 403 to the API key; Recyclarr has no API.
+                            ApiKind::Seerr | ApiKind::None => return,
+                        };
+                        let _ = tx.send(Msg::Counters(id, r.map_err(|e| e.to_string())));
+                    })));
+                }
+                for j in jobs {
+                    let _ = j.await;
+                }
+                if tx.is_closed() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Rates from the last two samples only, for the live numbers in the table and host strip.
+    pub fn metrics_live(&self) -> crate::metrics::AllSeries {
+        let s = &self.metrics.samples;
+        let last2: std::collections::VecDeque<_> = s.iter().skip(s.len().saturating_sub(2)).cloned().collect();
+        crate::metrics::series(&last2)
+    }
+
+    /// Status-view metric charts, refreshed every `CHART_REFRESH`.
+    pub fn chart_metrics(&mut self) -> (crate::metrics::AllSeries, DateTime<Local>) {
+        let snap = self.charts.metrics.as_ref();
+        let empty = snap.is_none_or(|s| s.2.host.cpu.is_empty());
+        if let Some(reason) = stale(snap.map(|s| s.0), empty, self.metrics.samples.len() < 2) {
+            tracing::debug!(chart = "metrics", samples = self.metrics.samples.len(), reason, "chart data replaced");
+            self.charts.metrics = Some((Instant::now(), Local::now(), crate::metrics::series(&self.metrics.samples)));
+        }
+        let s = self.charts.metrics.as_ref().expect("set above");
+        (s.2.clone(), s.1)
     }
 
     /// Profile for a terminal `width` columns wide: the pin, else `small_below`.
@@ -862,6 +948,14 @@ impl App {
     pub fn on_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Systemd(s) => self.dash.sys = Some(s),
+            Msg::Metrics(Ok(s)) => self.metrics.push(s),
+            Msg::Metrics(Err(e)) => tracing::warn!(error = %e, "metrics sample failed; the next one runs in 5 s"),
+            Msg::Counters(id, r) => {
+                if let Err(e) = &r {
+                    tracing::debug!(service = %id, error = %e, "counters fetch failed");
+                }
+                self.metrics.set_counters(id, r);
+            }
             Msg::Summary(id, r) => {
                 self.dash.summaries.insert(id, r);
             }
@@ -1048,6 +1142,9 @@ impl App {
             }
             KeyCode::Esc | KeyCode::Backspace if self.detail => {
                 self.detail = false;
+                if self.tab == Tab::Status && self.profile == Profile::Small {
+                    self.dash.host = false;
+                }
             }
             _ => self.on_tab_key(key),
         }
@@ -1211,6 +1308,15 @@ impl App {
                         self.logs.service = Some(id);
                         self.logs.selected = 0;
                         self.switch_tab(Tab::Logs);
+                    }
+                    KeyCode::Char('h') => {
+                        self.dash.host = !self.dash.host;
+                        self.dash.scroll = 0;
+                        // Small: the host view replaces the list, like a detail.
+                        if self.profile == Profile::Small {
+                            self.detail = self.dash.host;
+                        }
+                        tracing::debug!(host = self.dash.host, "Status detail switched between host and service");
                     }
                     _ => {}
                 }
@@ -1476,6 +1582,9 @@ impl App {
     pub fn breadcrumb(&self) -> Vec<String> {
         let mut out = vec![self.tab.title().to_string()];
         match self.tab {
+            Tab::Status if self.dash.host => {
+                out.push(self.metrics.last().map(|s| s.host.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "host".into()))
+            }
             Tab::Status => out.push(ServiceId::ALL[self.dash.table.selected().unwrap_or(0)].label().to_string()),
             Tab::Media => {
                 out.push(self.lib_service().label().to_string());

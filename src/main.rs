@@ -7,6 +7,7 @@ mod config;
 mod demo;
 mod gfx;
 mod logs;
+mod metrics;
 mod model;
 mod nixcfg;
 mod services;

@@ -11,6 +11,16 @@ pub struct JellyfinClient {
 }
 
 impl JellyfinClient {
+    /// Status-view counters from `/Sessions` (active in the last 10 min): sessions, those with a
+    /// `NowPlayingItem`, and those with a `TranscodingInfo`.
+    #[tracing::instrument(skip(self), level = "debug", err(Display))]
+    pub async fn counters(&self) -> Result<crate::metrics::Counters, ApiError> {
+        let v: Value = self.http.get("/Sessions", &[("activeWithinSeconds", "600".into())]).await?;
+        let s = j::arr(&v);
+        let has = |k: &str| s.iter().filter(|x| x.get(k).is_some_and(|v| !v.is_null())).count();
+        Ok(crate::metrics::Counters::Jellyfin { sessions: s.len(), playing: has("NowPlayingItem"), transcoding: has("TranscodingInfo") })
+    }
+
     #[tracing::instrument(skip(self), err(Display))]
     pub async fn summary(&self) -> Result<Summary, ApiError> {
         let info: Value = self.http.get("/System/Info", &[]).await?;

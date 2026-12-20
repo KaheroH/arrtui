@@ -4,6 +4,7 @@
 //! host = "127.0.0.1"
 //! api_key_file = "/run/secrets/arrtui_api_key"
 //! log_history_lines = 5000
+//! disk_paths = ["/", "/data"]  # Status view host strip: free space per filesystem (deduplicated)
 //! [ports]
 //! sonarr = 8989
 //! [nix]
@@ -36,6 +37,7 @@ pub struct Config {
     pub host: String,
     pub api_key_file: PathBuf,
     pub log_history_lines: u32,
+    pub disk_paths: Vec<String>,
     pub ports: HashMap<String, u16>,
     pub nix: NixConfig,
     pub layout: LayoutConfig,
@@ -135,6 +137,7 @@ impl Default for Config {
             host: "127.0.0.1".into(),
             api_key_file: "/run/secrets/arrtui_api_key".into(),
             log_history_lines: 5000,
+            disk_paths: vec!["/".into(), "/data".into()],
             ports: HashMap::new(),
             nix: NixConfig::default(),
             layout: LayoutConfig::default(),

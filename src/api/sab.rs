@@ -62,6 +62,21 @@ impl SabClient {
         })
     }
 
+    /// Status-view counters from `mode=queue`.
+    #[tracing::instrument(skip(self), level = "debug", err(Display))]
+    pub async fn counters(&self) -> Result<crate::metrics::Counters, ApiError> {
+        let q = self.mode("queue", &[("limit", "0".into())]).await?;
+        let q = q.get("queue").cloned().unwrap_or(Value::Null);
+        let f = |k: &str| j::s(&q, k).parse::<f64>().unwrap_or(0.0);
+        Ok(crate::metrics::Counters::Sab {
+            status: j::s(&q, "status"),
+            slots: j::i(&q, "noofslots_total").unwrap_or(0).max(0) as u64,
+            left_mb: f("mbleft"),
+            disk_free_gb: f("diskspace1"),
+            disk_total_gb: f("diskspacetotal1"),
+        })
+    }
+
     /// Current download speed in KB/s (`mode=queue`, `kbpersec`), for the speed chart.
     #[tracing::instrument(skip(self), level = "debug", err(Display, level = "debug"))]
     pub async fn speed(&self) -> Result<f64, ApiError> {

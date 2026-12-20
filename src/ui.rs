@@ -285,8 +285,8 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 fn hints(app: &App, tab: Tab) -> String {
     let small = app.profile == Profile::Small;
     match (tab, small) {
-        (Tab::Status, false) => "j/k select  J/K scroll  Enter config  l logs  r refresh".into(),
-        (Tab::Status, true) => "Enter open  c config  l logs".into(),
+        (Tab::Status, false) => "j/k select  J/K scroll  h host  Enter config  l logs  r refresh".into(),
+        (Tab::Status, true) => "Enter open  h host  c config  l logs".into(),
         (Tab::Media, _) => media_hints(app),
         (Tab::Activity, false) => "j/k select  h history  p/P pause/resume SAB  J/K scroll".into(),
         (Tab::Activity, true) => "Enter open  h history  p/P pause/resume".into(),
@@ -353,6 +353,15 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     let small = app.profile == Profile::Small;
+    let live = app.metrics_live();
+    // Large: the host strip (parent of every service) on one line above the table.
+    let area = if small {
+        area
+    } else {
+        let [strip, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(area);
+        draw_host_strip(f, strip, app, &live);
+        rest
+    };
     let p = match app.profile {
         Profile::Large if area.width < SIDE_BY_SIDE => {
             // Stacked: the table gets exactly its rows (header + 9 services + borders).
@@ -362,6 +371,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
         _ => panes(app, area, 58),
     };
     let rates = if small { Default::default() } else { app.chart_rates_by_service().0 };
+    let (metric_all, metric_at) = app.chart_metrics();
     let sys = app.dash.sys.as_ref();
     let mut states = Vec::new();
 
@@ -400,9 +410,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                 Cell::from(if small { id.short() } else { id.label() }),
                 Cell::from(state.clone()).style(state_style(&active)),
             ];
-            if !small {
-                cells.push(Cell::from(since));
-            }
+            let _ = since;
             let ver_style = if app.dash.summaries.get(&id).is_some_and(|r| r.is_err()) { Style::new().red() } else { Style::new() };
             cells.push(Cell::from(ver).style(ver_style));
             if !small {
@@ -410,6 +418,11 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             }
             cells.push(Cell::from(failed.to_string()).style(if failed > 0 { Style::new().red().bold() } else { Style::new().dark_gray() }));
             if !small {
+                let u = live.units.get(&id);
+                let last = |v: Option<&Vec<f64>>| v.and_then(|v| v.last().copied());
+                cells.push(Cell::from(last(u.map(|u| &u.cpu)).map(|c| format!("{c:.1}")).unwrap_or_default()));
+                cells.push(Cell::from(last(u.map(|u| &u.mem)).map(short_bytes).unwrap_or_default()));
+                cells.push(Cell::from(last(u.map(|u| &u.net_in)).map(|b| format!("{}/s", short_bytes(b))).unwrap_or_default()));
                 let spark = match (gfx.images(), rates.get(&id)) {
                     (false, Some((all, _))) => gfx::text_sparkline(all, 14),
                     _ => String::new(),
@@ -425,15 +438,17 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             )
         } else {
             (
-                vec!["", "service", "unit state", "since", "http version", "health", "failed", "log/min 60m"],
+                vec!["", "service", "unit state", "http version", "hlth", "fail", "cpu%", "mem", "net in", "log/min 60m"],
                 vec![
                     Constraint::Length(2),
                     Constraint::Length(12),
                     Constraint::Length(15),
-                    Constraint::Length(11),
                     Constraint::Fill(1),
-                    Constraint::Length(6),
-                    Constraint::Length(6),
+                    Constraint::Length(4),
+                    Constraint::Length(4),
+                    Constraint::Length(5),
+                    Constraint::Length(5),
+                    Constraint::Length(7),
                     Constraint::Length(14),
                 ],
             )
@@ -451,7 +466,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                 gfx.spec(f, cell, &Spec::Dot(state_rgb(&states[i])));
             }
             if !small {
-                for (i, cell) in column_cells(inner, &widths, 7, offset, ServiceId::ALL.len()) {
+                for (i, cell) in column_cells(inner, &widths, 9, offset, ServiceId::ALL.len()) {
                     if let Some((all, warn)) = rates.get(&ServiceId::ALL[i]) {
                         gfx.spec(f, cell, &Spec::Chart(&[(all, BLUE), (warn, AMBER)]));
                     }
@@ -461,8 +476,23 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     }
 
     if let Some(det) = p.detail {
+        if app.dash.host {
+            draw_host_detail(f, det, app, gfx);
+            return;
+        }
         let id = ServiceId::ALL[app.dash.table.selected().unwrap_or(0)];
-        let mut sections = Vec::new();
+        let us = metric_all.units.get(&id).cloned().unwrap_or_default();
+        let rows = [
+            ("cpu", &us.cpu, BLUE, Fmt::Pct),
+            ("mem", &us.mem, GREEN, Fmt::Bytes),
+            ("net in", &us.net_in, BLUE, Fmt::Rate),
+            ("net out", &us.net_out, AMBER, Fmt::Rate),
+            ("disk rd", &us.disk_r, GREEN, Fmt::Rate),
+            ("disk wr", &us.disk_w, AMBER, Fmt::Rate),
+        ];
+        let det = metric_block(f, gfx, det, app, metric_at, &rows);
+        let mut sections = unit_sections(app, id);
+        sections.extend(counter_sections(app, id));
         match app.dash.summaries.get(&id) {
             Some(Ok(s)) => sections.extend(s.sections.iter().cloned()),
             Some(Err(e)) => sections.push(Section::kv("HTTP", vec![("error", e.clone())])),
@@ -477,6 +507,226 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
         let title = detail_title(app, &format!("{} — {}", id.label(), base));
         detail(f, det, &title, section_lines(&sections, det.width), app.dash.scroll);
     }
+}
+
+/// How a metric row's numbers are written.
+#[derive(Clone, Copy)]
+enum Fmt {
+    Pct,
+    Bytes,
+    Rate,
+}
+
+impl Fmt {
+    fn show(self, v: f64) -> String {
+        match self {
+            Fmt::Pct => format!("{v:.1}%"),
+            Fmt::Bytes => human_bytes(v),
+            Fmt::Rate => format!("{}/s", human_bytes(v)),
+        }
+    }
+}
+
+/// `424M`, `5.7G`: bytes in at most 5 columns, for table cells.
+fn short_bytes(b: f64) -> String {
+    const U: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let (mut v, mut u) = (b + 0.0, 0);
+    while v >= 1000.0 && u < U.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if v < 10.0 && u > 0 { format!("{v:.1}{}", U[u]) } else { format!("{v:.0}{}", U[u]) }
+}
+
+/// Stacked one-row charts on a shared time axis (the samples since arrtui started, up to an
+/// hour), with the last and highest value of each. Returns the area left below the block.
+fn metric_block(f: &mut Frame, gfx: &mut Gfx, area: Rect, app: &App, at: chrono::DateTime<chrono::Local>, rows: &[(&str, &Vec<f64>, gfx::Rgb, Fmt)]) -> Rect {
+    let h = (rows.len() as u16 + 2).min(area.height.saturating_sub(3));
+    if h < 3 {
+        return area;
+    }
+    let [top, rest] = Layout::vertical([Constraint::Length(h), Constraint::Min(0)]).areas(area);
+    let span = match (app.metrics.samples.front(), app.metrics.samples.back()) {
+        (Some(a), Some(b)) => {
+            let m = (b.wall - a.wall).num_minutes();
+            format!("{} – {} ({m} min, {} s samples)", a.wall.format("%H:%M"), b.wall.format("%H:%M"), crate::metrics::SAMPLE_EVERY.as_secs())
+        }
+        _ => "no samples yet".into(),
+    };
+    let b = block(format!("Metrics {span} · chart at {}", at.format("%H:%M:%S")));
+    let inner = b.inner(top);
+    f.render_widget(b, top);
+    for (k, (label, vals, color, fmt)) in rows.iter().enumerate().take(inner.height as usize) {
+        let line = Rect { y: inner.y + k as u16, height: 1, ..inner };
+        let [l, c, v] = Layout::horizontal([Constraint::Length(10), Constraint::Fill(1), Constraint::Length(26)]).areas(line);
+        f.render_widget(Paragraph::new(Span::styled(*label, Style::new().dark_gray())), l);
+        let max = vals.iter().copied().fold(0.0, f64::max);
+        let value = match vals.last() {
+            Some(last) => format!("{} max {}", fmt.show(*last), fmt.show(max)),
+            None => "-".into(),
+        };
+        f.render_widget(Paragraph::new(value).alignment(ratatui::layout::Alignment::Right), v);
+        if vals.len() >= 2 && !gfx.spec(f, c, &Spec::Chart(&[(vals.as_slice(), *color)])) {
+            f.render_widget(Paragraph::new(Span::styled(gfx::text_sparkline(vals, c.width as usize), Style::new().fg(gfx::rgb(*color)))), c);
+        }
+    }
+    rest
+}
+
+/// Raw cgroup totals of the selected unit, from the last sample.
+fn unit_sections(app: &App, id: ServiceId) -> Vec<Section> {
+    let Some(u) = app.metrics.last().and_then(|s| s.units.get(&id)) else { return vec![] };
+    let b = |v: Option<u64>| v.map(|x| human_bytes(x as f64)).unwrap_or_else(|| "[not set]".into());
+    let n = |v: Option<u64>| v.map(|x| x.to_string()).unwrap_or_else(|| "[not set]".into());
+    vec![Section::kv(
+        "Unit resources (systemctl show, since unit start)",
+        vec![
+            ("MemoryCurrent", b(u.mem)),
+            ("MemoryPeak", b(u.mem_peak)),
+            ("CPUUsageNSec", u.cpu_ns.map(|ns| format!("{:.1} s", ns as f64 / 1e9)).unwrap_or_else(|| "[not set]".into())),
+            ("IPIngressBytes", b(u.ip_in)),
+            ("IPEgressBytes", b(u.ip_out)),
+            ("IOReadBytes", b(u.io_r)),
+            ("IOWriteBytes", b(u.io_w)),
+            ("TasksCurrent", n(u.tasks)),
+            ("NRestarts", n(u.restarts)),
+        ],
+    )]
+}
+
+/// The service's API counters, and their change since the first fetch.
+fn counter_sections(app: &App, id: ServiceId) -> Vec<Section> {
+    use crate::metrics::Counters;
+    let Some((at, r)) = app.metrics.counters.get(&id) else { return vec![] };
+    let title = format!("Counters (API, every {} s, at {})", crate::metrics::COUNTERS_EVERY.as_secs(), at.format("%H:%M:%S"));
+    let c = match r {
+        Ok(c) => c,
+        Err(e) => return vec![Section::kv(title, vec![("error", e.clone())])],
+    };
+    let first = app.metrics.first.get(&id);
+    let since = first.map(|(t, _)| t.format("%H:%M").to_string()).unwrap_or_default();
+    match c {
+        Counters::Arr { queue, missing, cutoff, roots } => {
+            let mut s = vec![Section::kv(
+                title,
+                vec![("queue (totalRecords)", queue.to_string()), ("wanted/missing", missing.to_string()), ("wanted/cutoff", cutoff.to_string())],
+            )];
+            let mut r = Section::new("Root folders (/rootfolder)", &["path", "free", "total"]);
+            for (p, free, total) in roots {
+                r.row(vec![p.clone(), human_bytes(*free as f64), human_bytes(*total as f64)]);
+            }
+            s.push(r);
+            s
+        }
+        Counters::Prowlarr(stats) => {
+            let before = |name: &str| match first {
+                Some((_, Counters::Prowlarr(v))) => v.iter().find(|x| x.name == name).map(|x| x.queries),
+                _ => None,
+            };
+            let h = format!("queries since {since}");
+            let mut s = Section::new(format!("{title} – /indexerstats"), &["indexer", "queries", "grabs", "failed q", "failed g", "avg ms", h.as_str()]);
+            for x in stats {
+                s.row(vec![
+                    x.name.clone(),
+                    x.queries.to_string(),
+                    x.grabs.to_string(),
+                    x.failed_queries.to_string(),
+                    x.failed_grabs.to_string(),
+                    x.avg_ms.to_string(),
+                    before(&x.name).map(|b| x.queries.saturating_sub(b).to_string()).unwrap_or_default(),
+                ]);
+            }
+            vec![s]
+        }
+        Counters::Sab { status, slots, left_mb, disk_free_gb, disk_total_gb } => vec![Section::kv(
+            format!("{title} – mode=queue"),
+            vec![
+                ("status", status.clone()),
+                ("noofslots_total", slots.to_string()),
+                ("mbleft", format!("{left_mb:.0} MB")),
+                ("diskspace1 / diskspacetotal1", format!("{disk_free_gb:.1} / {disk_total_gb:.1} GB")),
+            ],
+        )],
+        Counters::Jellyfin { sessions, playing, transcoding } => vec![Section::kv(
+            format!("{title} – /Sessions, active in the last 10 min"),
+            vec![
+                ("sessions", sessions.to_string()),
+                ("with NowPlayingItem", playing.to_string()),
+                ("with TranscodingInfo", transcoding.to_string()),
+            ],
+        )],
+    }
+}
+
+/// `htpc  load 2.10 1.83 1.51  cpu 6.2% ▂▃▂▅  ram 9.1 GiB / 30.0 GiB  / /data 109 GiB free of 915 GiB  card0 25% vcn 0%`
+fn draw_host_strip(f: &mut Frame, area: Rect, app: &App, live: &crate::metrics::AllSeries) {
+    let Some(s) = app.metrics.last() else {
+        f.render_widget(Paragraph::new(" host: first sample pending".dark_gray()), area);
+        return;
+    };
+    let h = &s.host;
+    let dim = |t: &str| Span::styled(t.to_string(), Style::new().dark_gray());
+    let mut spans = vec![Span::styled(format!(" {} ", h.name), Style::new().bold()), dim(" load "), Span::raw(format!("{:.2} {:.2} {:.2}", h.load[0], h.load[1], h.load[2]))];
+    spans.push(dim("  cpu "));
+    spans.push(Span::raw(live.host.cpu.last().map(|c| format!("{c:.1}% ")).unwrap_or_default()));
+    let hist = crate::metrics::series(&app.metrics.samples).host.cpu;
+    spans.push(Span::styled(gfx::text_sparkline(&hist, 10), Style::new().fg(gfx::rgb(BLUE))));
+    spans.push(dim("  ram "));
+    spans.push(Span::raw(format!("{} / {}", human_bytes(h.mem_total.saturating_sub(h.mem_avail) as f64), human_bytes(h.mem_total as f64))));
+    for fs in &h.fs {
+        spans.push(dim(&format!("  {} ", fs.paths.join(" "))));
+        spans.push(Span::raw(format!("{} free of {}", human_bytes(fs.free as f64), human_bytes(fs.total as f64))));
+    }
+    for g in &h.gpus {
+        spans.push(dim(&format!("  {} ", g.card)));
+        spans.push(Span::raw(format!("{}%", g.busy.map(|b| b.to_string()).unwrap_or("-".into()))));
+        spans.push(dim(" vcn "));
+        spans.push(Span::raw(format!("{}%", g.vcn.map(|b| b.to_string()).unwrap_or("-".into()))));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The host as a whole: CPU, RAM and GPU charts, then the raw figures.
+fn draw_host_detail(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
+    let (all, at) = app.chart_metrics();
+    let threads = app.metrics.last().map(|s| s.host.threads).unwrap_or(0);
+    let cpu_label = format!("cpu/{threads}");
+    let mut rows: Vec<(String, Vec<f64>, gfx::Rgb, Fmt)> = vec![(cpu_label, all.host.cpu.clone(), BLUE, Fmt::Pct), ("ram".into(), all.host.mem.clone(), GREEN, Fmt::Bytes)];
+    for (card, busy, vcn) in &all.host.gpus {
+        rows.push((card.clone(), busy.clone(), AMBER, Fmt::Pct));
+        rows.push((format!("{card} vcn"), vcn.clone(), RED, Fmt::Pct));
+    }
+    let refs: Vec<(&str, &Vec<f64>, gfx::Rgb, Fmt)> = rows.iter().map(|(l, v, c, fm)| (l.as_str(), v, *c, *fm)).collect();
+    let rest = metric_block(f, gfx, area, app, at, &refs);
+    let mut sections = Vec::new();
+    if let Some(s) = app.metrics.last() {
+        let h = &s.host;
+        sections.push(Section::kv(
+            "Host (/proc/loadavg, /proc/meminfo, /proc/stat)",
+            vec![
+                ("hostname", h.name.clone()),
+                ("threads (cpuN lines)", h.threads.to_string()),
+                ("load 1 / 5 / 15 min", format!("{:.2} / {:.2} / {:.2}", h.load[0], h.load[1], h.load[2])),
+                ("MemTotal", human_bytes(h.mem_total as f64)),
+                ("MemAvailable", human_bytes(h.mem_avail as f64)),
+                ("cpu chart", format!("% of all {threads} threads, busy = total − idle − iowait jiffies")),
+            ],
+        ));
+        let mut fs = Section::new("Filesystems (statvfs, disk_paths)", &["paths", "free (f_bavail)", "total", "used"]);
+        for x in &h.fs {
+            let used = if x.total > 0 { format!("{:.0}%", 100.0 - x.free as f64 / x.total as f64 * 100.0) } else { String::new() };
+            fs.row(vec![x.paths.join(" "), human_bytes(x.free as f64), human_bytes(x.total as f64), used]);
+        }
+        sections.push(fs);
+        let mut g = Section::new("GPUs (/sys/class/drm/card*/device)", &["card", "PCI slot (lspci -s)", "gpu_busy_percent", "vcn_busy_percent"]);
+        for x in &h.gpus {
+            let p = |v: Option<f64>| v.map(|v| format!("{v}")).unwrap_or_default();
+            g.row(vec![x.card.clone(), x.pci.clone(), p(x.busy), p(x.vcn)]);
+        }
+        sections.push(g);
+    }
+    let title = detail_title(app, "Host (h: back to the service)");
+    detail(f, rest, &title, section_lines(&sections, rest.width), app.dash.scroll);
 }
 
 fn health_nonzero(app: &App, id: ServiceId) -> bool {

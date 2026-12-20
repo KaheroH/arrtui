@@ -95,7 +95,9 @@ impl Kind {
         match self {
             Kind::Dot => (1, 2, 1),
             Kind::Bar => (1, 12, 1),
-            Kind::Sparkline => (9, 14, 1),
+            // Status view: 9 log sparklines (14 cells) plus 6 metric rows in the detail
+            // (~30 cells each), counted as 14-cell equivalents.
+            Kind::Sparkline => (22, 14, 1),
             Kind::Chart => (1, cols.saturating_sub(2) as u32, 4),
             Kind::Poster => (1, 18, 13),
         }

@@ -32,6 +32,43 @@ impl ArrClient {
         self.http.get(&self.p(rest), query).await
     }
 
+    /// Status-view counters: queue and wanted totals and root-folder space, or Prowlarr's
+    /// per-indexer stats.
+    #[tracing::instrument(skip(self), level = "debug", fields(service = %self.id), err(Display))]
+    pub async fn counters(&self) -> Result<crate::metrics::Counters, ApiError> {
+        use crate::metrics::{Counters, IndexerStat};
+        let n = |v: &Value, k: &str| j::i(v, k).unwrap_or(0).max(0) as u64;
+        if self.id == ServiceId::Prowlarr {
+            let v = self.get("/indexerstats", &[]).await?;
+            let stats = v
+                .get("indexers")
+                .map(j::arr)
+                .unwrap_or(&[])
+                .iter()
+                .map(|x| IndexerStat {
+                    name: j::s(x, "indexerName"),
+                    queries: n(x, "numberOfQueries"),
+                    grabs: n(x, "numberOfGrabs"),
+                    failed_queries: n(x, "numberOfFailedQueries"),
+                    failed_grabs: n(x, "numberOfFailedGrabs"),
+                    avg_ms: n(x, "averageResponseTime"),
+                })
+                .collect();
+            return Ok(Counters::Prowlarr(stats));
+        }
+        let one = [("pageSize", "1".to_string())];
+        let queue = self.get("/queue", &one).await?;
+        let missing = self.get("/wanted/missing", &one).await?;
+        let cutoff = self.get("/wanted/cutoff", &one).await?;
+        let roots = self.get("/rootfolder", &[]).await?;
+        Ok(Counters::Arr {
+            queue: n(&queue, "totalRecords"),
+            missing: n(&missing, "totalRecords"),
+            cutoff: n(&cutoff, "totalRecords"),
+            roots: j::arr(&roots).iter().map(|r| (j::s(r, "path"), n(r, "freeSpace"), n(r, "totalSpace"))).collect(),
+        })
+    }
+
     #[tracing::instrument(skip(self), fields(service = %self.id), err(Display))]
     pub async fn summary(&self) -> Result<Summary, ApiError> {
         let status = self.get("/system/status", &[]).await?;

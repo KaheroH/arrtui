@@ -32,11 +32,24 @@ Posters come from the service's `/api/v3/mediacover/…` (the bare `/MediaCover`
 
 | # | View | Source |
 |---|---|---|
-| 1 | Status | `systemctl show`/`list-units`, each service's `/system/status` and `/health` (SABnzbd: `mode=warnings`) |
+| 1 | Status | `systemctl show`/`list-units`, each service's `/system/status` and `/health` (SABnzbd: `mode=warnings`), cgroup accounting, /proc, sysfs, and API counters |
 | 2 | Media | Library, drill-down and add, per service (`t` cycles Sonarr, Sonarr anime, Radarr, Lidarr) |
 | 3 | Activity | Each *arr `/queue` plus SABnzbd `mode=queue`; `h` switches to SABnzbd history |
 | 4 | Logs | `journalctl -o json --follow` for every service unit and its nixflix setup oneshots |
 | 5 | Config | The service's block from `modules/nixflix/default.nix` (secret literals masked), live settings from the API, and unit state |
+
+### Status
+
+The Large layout opens with a one-line host strip: load averages, CPU, RAM, free space per filesystem in `disk_paths` (paths on the same filesystem are listed together), and each GPU's `gpu_busy_percent` and `vcn_busy_percent`. The services table adds the unit's CPU (% of one core, as `systemd-cgtop` shows it), MemoryCurrent and network-in rate. The selected service's detail stacks one-row charts on a shared time axis (CPU, memory, network in and out, disk read and write) with the last and highest values. Below them come the unit's raw cgroup totals from `systemctl show` and the API counters:
+
+- Sonarr, Radarr and Lidarr: `/queue`, `/wanted/missing` and `/wanted/cutoff` totals, and `/rootfolder` free and total space.
+- Prowlarr: `/indexerstats` per indexer, plus the queries since arrtui started.
+- SABnzbd: `mode=queue` status, items, MB left and disk space.
+- Jellyfin: `/Sessions` active in the last 10 minutes, those with a `NowPlayingItem` and those with a `TranscodingInfo`.
+
+`h` swaps the detail for the host: CPU (% of all threads), RAM used (MemTotal − MemAvailable) and per-GPU charts, then the raw figures with their sources. In the Small layout, the host view replaces the list, and Esc goes back.
+
+Units and host are sampled every 5 s and API counters every 60 s. The last hour stays in memory and is lost on quit. Rates come from consecutive cgroup counters, and a counter that drops (the unit restarted) gives 0 for that interval. Units without accounting show `[not set]`. Seerr has no counters, because its `/request/count` answers 403 to the API key.
 
 ### Media
 
@@ -65,9 +78,11 @@ Config is read-only through the APIs because nixflix rewrites those settings on 
 
 ## Files
 
-- Settings: `~/.config/arrtui/config.toml`, every key optional. Defaults match `htpc`, and the keys are documented in `src/config.rs`. Example with the layout and graphics defaults:
+- Settings: `~/.config/arrtui/config.toml`, every key optional. Defaults match `htpc`, and the keys are documented in `src/config.rs`. Example with the disk, layout and graphics defaults:
 
   ```toml
+  disk_paths = ["/", "/data"]  # host strip: free space per filesystem
+
   [layout]
   mode = "auto"        # auto | small | large
   small_below = 100
