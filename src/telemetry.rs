@@ -1,0 +1,168 @@
+//! Logging setup: JSON lines to a daily rolling file, never stdout (the TUI owns the terminal).
+//!
+//! Every user action runs inside an `action` span that carries a `trace_id`. The same ID is
+//! stored in a task-local so HTTP requests (`X-Trace-Id`) and child processes (`ARRTUI_TRACE_ID`)
+//! carry it across process boundaries.
+
+use std::{
+    fmt::Write as _,
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use chrono::{DateTime, Local};
+use color_eyre::eyre::{Context as _, Result};
+use tracing::{
+    field::{Field, Visit},
+    Event, Instrument, Level, Subscriber,
+};
+use tracing_appender::{
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
+};
+use tracing_subscriber::{
+    layer::Context, prelude::*, registry::LookupSpan, EnvFilter, Layer,
+};
+
+tokio::task_local! {
+    static TRACE_ID: String;
+}
+
+/// The trace ID of the action the current task belongs to, if any.
+pub fn current_trace_id() -> Option<String> {
+    TRACE_ID.try_with(|t| t.clone()).ok()
+}
+
+pub fn new_trace_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+}
+
+/// Run `fut` as one user action: a fresh trace ID, an `action` span, and the task-local set.
+pub fn spawn_action<F>(action: &'static str, fut: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let trace_id = new_trace_id();
+    let span = tracing::info_span!("action", action, trace_id = %trace_id);
+    span.in_scope(|| tracing::debug!("action started"));
+    tokio::spawn(TRACE_ID.scope(trace_id, fut.instrument(span)));
+}
+
+/// The last WARN or ERROR arrtui itself emitted, shown in the status bar.
+#[derive(Clone, Debug)]
+pub struct StatusLine {
+    pub level: Level,
+    pub at: DateTime<Local>,
+    pub text: String,
+}
+
+#[derive(Clone, Default)]
+pub struct StatusSink(Arc<Mutex<Option<StatusLine>>>);
+
+impl StatusSink {
+    pub fn get(&self) -> Option<StatusLine> {
+        self.0.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+struct StatusLayer {
+    sink: StatusSink,
+}
+
+#[derive(Default)]
+struct FlatVisitor {
+    message: String,
+    fields: String,
+}
+
+impl Visit for FlatVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let _ = write!(self.message, "{value:?}");
+        } else {
+            let _ = write!(self.fields, " {}={value:?}", field.name());
+        }
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.message.push_str(value);
+        } else {
+            let _ = write!(self.fields, " {}={value}", field.name());
+        }
+    }
+}
+
+impl<S> Layer<S> for StatusLayer
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let meta = event.metadata();
+        // Level ordering in tracing: ERROR < WARN < INFO < DEBUG < TRACE.
+        if *meta.level() > Level::WARN || !meta.target().starts_with("arrtui") {
+            return;
+        }
+        let mut v = FlatVisitor::default();
+        event.record(&mut v);
+        if let Ok(mut g) = self.sink.0.lock() {
+            *g = Some(StatusLine {
+                level: *meta.level(),
+                at: Local::now(),
+                text: format!("{}{}", v.message, v.fields),
+            });
+        }
+    }
+}
+
+pub fn log_dir() -> PathBuf {
+    dirs::state_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("arrtui")
+}
+
+pub struct Telemetry {
+    pub _guard: WorkerGuard,
+    pub status: StatusSink,
+    pub dir: PathBuf,
+}
+
+/// Filter comes from `ARRTUI_LOG` (EnvFilter syntax), default `info,arrtui=debug`.
+pub fn init() -> Result<Telemetry> {
+    let dir = log_dir().join("logs");
+    std::fs::create_dir_all(&dir).wrap_err_with(|| format!("creating log dir {}", dir.display()))?;
+    let appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("arrtui")
+        .filename_suffix("jsonl")
+        .max_log_files(14)
+        .build(&dir)
+        .wrap_err("building rolling file appender")?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+
+    let filter = EnvFilter::try_from_env("ARRTUI_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,arrtui=debug"));
+    let status = StatusSink::default();
+
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_current_span(true)
+                .with_span_list(true)
+                .with_writer(writer)
+                .with_filter(filter),
+        )
+        .with(StatusLayer { sink: status.clone() })
+        .with(tracing_error::ErrorLayer::default())
+        .init();
+
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(panic = %info, trace_id = ?current_trace_id(), "panic");
+        prev(info);
+    }));
+
+    tracing::info!(log_dir = %dir.display(), version = env!("CARGO_PKG_VERSION"), "telemetry initialised");
+    Ok(Telemetry { _guard: guard, status, dir })
+}
