@@ -22,7 +22,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     api::human_bytes,
-    app::{AddForm, App, Depth, GroupSort, Input, Modal, PosterState, Profile, Tab},
+    app::{AddForm, App, Depth, Field, GroupSort, Input, Modal, PosterState, Profile, Tab},
     gfx::{self, Gfx, Spec, AMBER, BLUE, GREEN, GREY, RED},
     logs::{Level, LevelSource},
     model::{PosterSrc, Section},
@@ -307,7 +307,7 @@ fn media_hints(app: &App) -> String {
     let h: String = match app.lib.stack.last() {
         None => match app.lib_service() {
             ServiceId::Radarr => format!("{leaf}a add  m monitor  s search  i releases  x delete file  t service  / filter"),
-            ServiceId::Lidarr => format!("Enter albums  {leaf}m monitor  s search  t service  / filter"),
+            ServiceId::Lidarr => format!("Enter albums  {leaf}a add  m monitor  s search  t service  / filter"),
             _ => format!("Enter seasons  {leaf}a add  m monitor  s search  t service  / filter"),
         },
         Some(Depth::Seasons { .. }) => format!("Enter episodes  {leaf}m monitor  s search  i releases  Esc back"),
@@ -828,7 +828,7 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                     (vec!["title", "year", ""], vec![Constraint::Fill(1), Constraint::Length(4), Constraint::Length(10)])
                 } else {
                     (
-                        vec!["title", "year", "network/studio", "seasons", ""],
+                        vec!["title", "year", origin_label(app.search.target), "seasons", ""],
                         vec![Constraint::Fill(1), Constraint::Length(4), Constraint::Length(16), Constraint::Length(7), Constraint::Length(10)],
                     )
                 };
@@ -852,7 +852,7 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                         ("year", it.year.map(|y| y.to_string()).unwrap_or_default()),
                         ("id", it.external_id.clone()),
                         ("status", it.status.clone()),
-                        ("network/studio", it.origin.clone()),
+                        (origin_label(app.search.target), it.origin.clone()),
                         ("seasons", it.seasons.map(|s| s.to_string()).unwrap_or_default()),
                         ("in library", it.in_library.to_string()),
                     ],
@@ -873,30 +873,47 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     }
 }
 
+/// What the lookup's `origin` column holds for each target.
+fn origin_label(t: crate::model::AddTarget) -> &'static str {
+    match t {
+        crate::model::AddTarget::Movie => "studio",
+        crate::model::AddTarget::Artist => "type · disambiguation",
+        _ => "network",
+    }
+}
+
 fn draw_add_form(f: &mut Frame, form: &AddForm) {
-    let area = centered(f.area(), 72, 14);
+    // Header, blank, fields, blank, button, hint, a result line and its blank, borders.
+    let area = centered(f.area(), 72, form.fields().len() as u16 + 8);
     f.render_widget(Clear, area);
     let mut lines = vec![Line::from(vec![
         Span::styled(form.target.label(), Style::new().cyan()),
-        Span::raw(format!("  {} ({})", form.item.title, form.item.year.map(|y| y.to_string()).unwrap_or_default())),
+        Span::raw(match form.item.year {
+            Some(y) => format!("  {} ({y})", form.item.title),
+            None => format!("  {}", form.item.title),
+        }),
     ])];
     lines.push(Line::default());
     match &form.opts {
         None => lines.push(Line::from("loading quality profiles and root folders…")),
         Some(Err(e)) => lines.push(Line::from(e.clone()).red()),
         Some(Ok(o)) => {
-            let fields = [
-                ("quality profile", o.profiles.get(form.profile).map(|p| format!("{} (id {})", p.name, p.id)).unwrap_or("(none)".into())),
-                ("root folder", o.root_folders.get(form.root).cloned().unwrap_or("(none)".into())),
-                ("monitor", form.target.monitor_options()[form.monitor].to_string()),
-                ("search on add", form.search.to_string()),
-            ];
-            for (i, (k, v)) in fields.iter().enumerate() {
+            let profile = |v: &[crate::model::Profile], i: usize| v.get(i).map(|p| format!("{} (id {})", p.name, p.id)).unwrap_or("(none)".into());
+            for (i, field) in form.fields().iter().enumerate() {
+                let (k, v) = match field {
+                    Field::Profile => ("quality profile", profile(&o.profiles, form.profile)),
+                    Field::Metadata => ("metadata profile", profile(&o.metadata_profiles, form.metadata)),
+                    Field::Root => ("root folder", o.root_folders.get(form.root).cloned().unwrap_or("(none)".into())),
+                    Field::Monitor => ("monitor", form.target.monitor_options()[form.monitor].to_string()),
+                    Field::NewItems => ("monitorNewItems", form.target.new_item_options().get(form.new_items).unwrap_or(&"").to_string()),
+                    Field::Search => (if form.target == crate::model::AddTarget::Artist { "search missing" } else { "search on add" }, form.search.to_string()),
+                    Field::Submit => continue,
+                };
                 let st = if form.field == i { hl() } else { Style::new() };
                 lines.push(Line::from(vec![Span::styled(format!("{k:>16}  "), Style::new().dark_gray()), Span::styled(format!("◀ {v} ▶"), st)]));
             }
             lines.push(Line::default());
-            let st = if form.field == AddForm::FIELDS - 1 { hl().bold() } else { Style::new().bold() };
+            let st = if form.current() == Field::Submit { hl().bold() } else { Style::new().bold() };
             let label = if form.submitting { "[ adding… ]" } else { "[ Add ]" };
             lines.push(Line::from(Span::styled(format!("{:>18}{label}", ""), st)));
         }

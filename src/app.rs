@@ -152,15 +152,39 @@ pub struct AddForm {
     pub opts: Option<Result<AddOptions, String>>,
     pub field: usize,
     pub profile: usize,
+    pub metadata: usize,
     pub root: usize,
     pub monitor: usize,
+    pub new_items: usize,
     pub search: bool,
     pub submitting: bool,
     pub result: Option<Result<String, String>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Profile,
+    Metadata,
+    Root,
+    Monitor,
+    NewItems,
+    Search,
+    Submit,
+}
+
 impl AddForm {
-    pub const FIELDS: usize = 5;
+    /// The form's rows for its target: Lidarr adds a metadata profile and `monitorNewItems`.
+    pub fn fields(&self) -> &'static [Field] {
+        use Field::*;
+        match self.target {
+            AddTarget::Artist => &[Profile, Metadata, Root, Monitor, NewItems, Search, Submit],
+            _ => &[Profile, Root, Monitor, Search, Submit],
+        }
+    }
+
+    pub fn current(&self) -> Field {
+        self.fields()[self.field.min(self.fields().len() - 1)]
+    }
 }
 
 pub enum Modal {
@@ -741,8 +765,10 @@ impl App {
             opts: None,
             field: 0,
             profile: 0,
+            metadata: 0,
             root: 0,
             monitor: 0,
+            new_items: 0,
             search: true,
             submitting: false,
             result: None,
@@ -759,14 +785,30 @@ impl App {
         let (Some(profile), Some(root)) = (opts.profiles.get(form.profile), opts.root_folders.get(form.root)) else {
             return;
         };
+        let metadata_profile_id = match form.target {
+            AddTarget::Artist => match opts.metadata_profiles.get(form.metadata) {
+                Some(m) => Some(m.id),
+                None => {
+                    form.result = Some(Err("Lidarr returned no metadata profile other than \"None\" (GET /metadataprofile)".into()));
+                    return;
+                }
+            },
+            _ => None,
+        };
         let Some(client) = self.clients.arr.get(&form.target.service()).cloned() else { return };
         form.submitting = true;
-        let (target, item, pid, root) = (form.target, form.item.clone(), profile.id, root.clone());
-        let monitor = form.target.monitor_options()[form.monitor];
-        let search = form.search;
+        let choice = crate::model::AddChoice {
+            profile_id: profile.id,
+            metadata_profile_id,
+            root_folder: root.clone(),
+            monitor: form.target.monitor_options()[form.monitor],
+            new_items: form.target.new_item_options().get(form.new_items).copied(),
+            search: form.search,
+        };
+        let (target, item) = (form.target, form.item.clone());
         let tx = self.tx.clone();
         spawn_action("add_item", async move {
-            let r = client.add(target, &item, pid, &root, monitor, search).await.map_err(|e| e.to_string());
+            let r = client.add(target, &item, &choice).await.map_err(|e| e.to_string());
             let _ = tx.send(Msg::Added(r));
         });
     }
@@ -1220,11 +1262,13 @@ impl App {
                 if key.code == KeyCode::Esc || (f.result.as_ref().is_some_and(|r| r.is_ok()) && key.code == KeyCode::Enter) {
                     return;
                 }
-                let (np, nr) = match &f.opts {
-                    Some(Ok(o)) => (o.profiles.len(), o.root_folders.len()),
-                    _ => (0, 0),
+                let (np, nr, nmd) = match &f.opts {
+                    Some(Ok(o)) => (o.profiles.len(), o.root_folders.len(), o.metadata_profiles.len()),
+                    _ => (0, 0, 0),
                 };
                 let nm = f.target.monitor_options().len();
+                let nn = f.target.new_item_options().len();
+                let nf = f.fields().len();
                 let cycle = |v: &mut usize, n: usize, d: isize| {
                     if n > 0 {
                         *v = (*v as isize + d).rem_euclid(n as isize) as usize;
@@ -1236,20 +1280,22 @@ impl App {
                     _ => 0,
                 };
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => f.field = step(f.field, AddForm::FIELDS, -1),
-                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => f.field = step(f.field, AddForm::FIELDS, 1),
-                    KeyCode::Enter if f.field == AddForm::FIELDS - 1 && !f.submitting => {
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => f.field = step(f.field, nf, -1),
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => f.field = step(f.field, nf, 1),
+                    KeyCode::Enter if f.current() == Field::Submit && !f.submitting => {
                         self.modal = Some(Modal::Add(f));
                         self.submit_add();
                         return;
                     }
-                    KeyCode::Enter => f.field = step(f.field, AddForm::FIELDS, 1),
-                    _ if delta != 0 => match f.field {
-                        0 => cycle(&mut f.profile, np, delta),
-                        1 => cycle(&mut f.root, nr, delta),
-                        2 => cycle(&mut f.monitor, nm, delta),
-                        3 => f.search = !f.search,
-                        _ => {}
+                    KeyCode::Enter => f.field = step(f.field, nf, 1),
+                    _ if delta != 0 => match f.current() {
+                        Field::Profile => cycle(&mut f.profile, np, delta),
+                        Field::Metadata => cycle(&mut f.metadata, nmd, delta),
+                        Field::Root => cycle(&mut f.root, nr, delta),
+                        Field::Monitor => cycle(&mut f.monitor, nm, delta),
+                        Field::NewItems => cycle(&mut f.new_items, nn, delta),
+                        Field::Search => f.search = !f.search,
+                        Field::Submit => {}
                     },
                     _ => {}
                 }
@@ -1434,6 +1480,7 @@ impl App {
             ServiceId::Sonarr => Some(AddTarget::Series),
             ServiceId::SonarrAnime => Some(AddTarget::Anime),
             ServiceId::Radarr => Some(AddTarget::Movie),
+            ServiceId::Lidarr => Some(AddTarget::Artist),
             _ => None,
         }
     }
@@ -1574,7 +1621,7 @@ impl App {
                 | Depth::Tracks { table, .. }
                 | Depth::Releases { table, .. },
             ) => table.selected().unwrap_or(0),
-            None => 0,
+            None => self.lib.table.selected().unwrap_or(0),
         }
     }
 
@@ -2124,7 +2171,7 @@ impl App {
                     self.input = Some(Input::SearchQuery);
                     tracing::debug!(target = t.label(), "entered add mode");
                 }
-                None => self.flash("adding: Lidarr artists are not supported in arrtui", true),
+                None => self.flash("adding: this service has no add flow", true),
             },
             _ => {}
         }

@@ -45,6 +45,7 @@ pub enum AddTarget {
     Series,
     Anime,
     Movie,
+    Artist,
 }
 
 impl AddTarget {
@@ -53,6 +54,7 @@ impl AddTarget {
             AddTarget::Series => ServiceId::Sonarr,
             AddTarget::Anime => ServiceId::SonarrAnime,
             AddTarget::Movie => ServiceId::Radarr,
+            AddTarget::Artist => ServiceId::Lidarr,
         }
     }
     pub fn label(self) -> &'static str {
@@ -60,6 +62,7 @@ impl AddTarget {
             AddTarget::Series => "TV (Sonarr)",
             AddTarget::Anime => "Anime (Sonarr anime)",
             AddTarget::Movie => "Movie (Radarr)",
+            AddTarget::Artist => "Artist (Lidarr)",
         }
     }
     pub fn monitor_options(self) -> &'static [&'static str] {
@@ -68,6 +71,15 @@ impl AddTarget {
                 &["all", "future", "missing", "existing", "firstSeason", "lastSeason", "pilot", "none"]
             }
             AddTarget::Movie => &["movieOnly", "movieAndCollection", "none"],
+            // Lidarr's MonitorTypes and NewItemMonitorTypes, as its add-artist form offers them.
+            AddTarget::Artist => &["all", "future", "missing", "existing", "first", "latest", "none"],
+        }
+    }
+    /// `monitorNewItems` (Lidarr only: which albums released later get monitored).
+    pub fn new_item_options(self) -> &'static [&'static str] {
+        match self {
+            AddTarget::Artist => &["all", "new", "none"],
+            _ => &[],
         }
     }
 }
@@ -101,6 +113,19 @@ pub struct Profile {
 pub struct AddOptions {
     pub profiles: Vec<Profile>,
     pub root_folders: Vec<String>,
+    /// Lidarr only; "None" is left out, as Lidarr's own add form does.
+    pub metadata_profiles: Vec<Profile>,
+}
+
+/// What the add form sends besides the lookup object.
+#[derive(Clone, Debug)]
+pub struct AddChoice {
+    pub profile_id: i64,
+    pub metadata_profile_id: Option<i64>,
+    pub root_folder: String,
+    pub monitor: &'static str,
+    pub new_items: Option<&'static str>,
+    pub search: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{human_bytes, json as j, ApiError, Http};
 use crate::{
     model::{
-        AddOptions, AddTarget, Album, Episode, FileInfo, FileTarget, LibItem, LookupItem, MonitorTarget, Profile, QueueRow,
+        AddChoice, AddOptions, AddTarget, Album, Episode, FileInfo, FileTarget, LibItem, LookupItem, MonitorTarget, Profile, QueueRow,
         Release, ReleaseTarget, SearchTarget, Season, Section, SeriesDetail, Summary, Track,
     },
     services::ServiceId,
@@ -194,16 +194,23 @@ impl ArrClient {
     pub async fn lookup(&self, target: AddTarget, term: &str) -> Result<Vec<LookupItem>, ApiError> {
         let path = match target {
             AddTarget::Movie => "/movie/lookup",
+            AddTarget::Artist => "/artist/lookup",
             _ => "/series/lookup",
         };
         let v = self.get(path, &[("term", term.to_string())]).await?;
         let items: Vec<LookupItem> = j::arr(&v)
             .iter()
             .map(|r| LookupItem {
-                title: j::s(r, "title"),
+                title: match target {
+                    AddTarget::Artist => j::s(r, "artistName"),
+                    _ => j::s(r, "title"),
+                },
                 year: j::i(r, "year").filter(|y| *y > 0),
                 origin: match target {
                     AddTarget::Movie => j::s(r, "studio"),
+                    AddTarget::Artist => {
+                        [j::s(r, "artistType"), j::s(r, "disambiguation")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+                    }
                     _ => j::s(r, "network"),
                 },
                 seasons: r.get("seasons").and_then(Value::as_array).map(|s| {
@@ -212,6 +219,7 @@ impl ArrClient {
                 status: j::s(r, "status"),
                 external_id: match target {
                     AddTarget::Movie => format!("tmdb:{}", j::s(r, "tmdbId")),
+                    AddTarget::Artist => format!("musicbrainz:{}", j::s(r, "foreignArtistId")),
                     _ => format!("tvdb:{}", j::s(r, "tvdbId")),
                 },
                 in_library: j::i(r, "id").unwrap_or(0) > 0,
@@ -230,29 +238,32 @@ impl ArrClient {
     pub async fn add_options(&self) -> Result<AddOptions, ApiError> {
         let profiles = self.get("/qualityprofile", &[]).await?;
         let roots = self.get("/rootfolder", &[]).await?;
+        let metadata = if self.id == ServiceId::Lidarr { self.get("/metadataprofile", &[]).await? } else { Value::Null };
         let opts = AddOptions {
+            metadata_profiles: j::arr(&metadata)
+                .iter()
+                .filter(|p| j::s(p, "name") != "None")
+                .filter_map(|p| Some(Profile { id: j::i(p, "id")?, name: j::s(p, "name") }))
+                .collect(),
             profiles: j::arr(&profiles)
                 .iter()
                 .filter_map(|p| Some(Profile { id: j::i(p, "id")?, name: j::s(p, "name") }))
                 .collect(),
             root_folders: j::arr(&roots).iter().map(|r| j::s(r, "path")).collect(),
         };
-        tracing::debug!(profiles = opts.profiles.len(), root_folders = opts.root_folders.len(), "add options fetched");
+        tracing::debug!(
+            profiles = opts.profiles.len(),
+            root_folders = opts.root_folders.len(),
+            metadata_profiles = opts.metadata_profiles.len(),
+            "add options fetched (metadata profile \"None\" left out, as Lidarr's add form does)"
+        );
         Ok(opts)
     }
 
     #[tracing::instrument(skip(self, item), fields(service = %self.id, title = %item.title, external_id = %item.external_id), err(Display))]
-    pub async fn add(
-        &self,
-        target: AddTarget,
-        item: &LookupItem,
-        profile_id: i64,
-        root_folder: &str,
-        monitor: &str,
-        search: bool,
-    ) -> Result<String, ApiError> {
-        let mut body = item.raw.clone();
-        let Some(obj) = body.as_object_mut() else {
+    pub async fn add(&self, target: AddTarget, item: &LookupItem, choice: &AddChoice) -> Result<String, ApiError> {
+        let AddChoice { profile_id, metadata_profile_id, root_folder, monitor, new_items, search } = choice;
+        let Some((path, body)) = add_body(target, &item.raw, choice) else {
             return Err(ApiError::Decode {
                 service: self.id,
                 path: "lookup item".into(),
@@ -260,37 +271,16 @@ impl ArrClient {
                 body_prefix: String::new(),
             });
         };
-        obj.insert("qualityProfileId".into(), json!(profile_id));
-        obj.insert("rootFolderPath".into(), json!(root_folder));
-        obj.insert("monitored".into(), json!(monitor != "none"));
-        let path = match target {
-            AddTarget::Movie => {
-                obj.insert("minimumAvailability".into(), json!("released"));
-                obj.insert("addOptions".into(), json!({ "monitor": monitor, "searchForMovie": search }));
-                "/movie"
-            }
-            AddTarget::Series | AddTarget::Anime => {
-                obj.insert("seasonFolder".into(), json!(true));
-                obj.insert(
-                    "seriesType".into(),
-                    json!(if target == AddTarget::Anime { "anime" } else { "standard" }),
-                );
-                obj.insert(
-                    "addOptions".into(),
-                    json!({ "monitor": monitor, "searchForMissingEpisodes": search, "searchForCutoffUnmetEpisodes": false }),
-                );
-                "/series"
-            }
-        };
         let resp = self.http.post(&self.p(path), &body).await?;
+        let title = Some(j::s(&resp, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| j::s(&resp, "artistName"));
         let msg = format!(
             "{}: added \"{}\" id={} path={}",
             self.id,
-            j::s(&resp, "title"),
+            title,
             j::s(&resp, "id"),
             j::s(&resp, "path")
         );
-        tracing::info!(id = ?j::i(&resp, "id"), path = %j::s(&resp, "path"), profile_id, root_folder, monitor, search, "item added");
+        tracing::info!(id = ?j::i(&resp, "id"), path = %j::s(&resp, "path"), profile_id, ?metadata_profile_id, %root_folder, %monitor, ?new_items, search, "item added");
         Ok(msg)
     }
 
@@ -570,6 +560,41 @@ impl ArrClient {
     }
 }
 
+/// The POST path and body that add `raw` (a lookup result) with the form's choices.
+fn add_body(target: AddTarget, raw: &Value, choice: &AddChoice) -> Option<(&'static str, Value)> {
+    let mut body = raw.clone();
+    let obj = body.as_object_mut()?;
+    let (monitor, search) = (choice.monitor, choice.search);
+    obj.insert("qualityProfileId".into(), json!(choice.profile_id));
+    obj.insert("rootFolderPath".into(), json!(choice.root_folder));
+    obj.insert("monitored".into(), json!(monitor != "none"));
+    let path = match target {
+        AddTarget::Movie => {
+            obj.insert("minimumAvailability".into(), json!("released"));
+            obj.insert("addOptions".into(), json!({ "monitor": monitor, "searchForMovie": search }));
+            "/movie"
+        }
+        AddTarget::Artist => {
+            // Lidarr's add form always sends monitored = true; `monitor` decides the albums.
+            obj.insert("monitored".into(), json!(true));
+            obj.insert("metadataProfileId".into(), json!(choice.metadata_profile_id));
+            obj.insert("monitorNewItems".into(), json!(choice.new_items.unwrap_or("all")));
+            obj.insert("addOptions".into(), json!({ "monitor": monitor, "searchForMissingAlbums": search }));
+            "/artist"
+        }
+        AddTarget::Series | AddTarget::Anime => {
+            obj.insert("seasonFolder".into(), json!(true));
+            obj.insert("seriesType".into(), json!(if target == AddTarget::Anime { "anime" } else { "standard" }));
+            obj.insert(
+                "addOptions".into(),
+                json!({ "monitor": monitor, "searchForMissingEpisodes": search, "searchForCutoffUnmetEpisodes": false }),
+            );
+            "/series"
+        }
+    };
+    Some((path, body))
+}
+
 fn file_info(f: &Value) -> Option<FileInfo> {
     Some(FileInfo {
         id: j::i(f, "id")?,
@@ -632,6 +657,29 @@ fn smaller_cover(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn artist_add_body_matches_lidarr_form() {
+        let raw = serde_json::json!({ "artistName": "Radiohead", "foreignArtistId": "a74b1b7f", "monitored": false });
+        let choice = AddChoice {
+            profile_id: 1,
+            metadata_profile_id: Some(2),
+            root_folder: "/data/media/music".into(),
+            monitor: "none",
+            new_items: Some("new"),
+            search: true,
+        };
+        let (path, b) = add_body(AddTarget::Artist, &raw, &choice).unwrap();
+        assert_eq!(path, "/artist");
+        assert_eq!(b["foreignArtistId"], "a74b1b7f");
+        assert_eq!(b["monitored"], true, "Lidarr's form sends monitored=true even with monitor=none");
+        assert_eq!(b["qualityProfileId"], 1);
+        assert_eq!(b["metadataProfileId"], 2);
+        assert_eq!(b["rootFolderPath"], "/data/media/music");
+        assert_eq!(b["monitorNewItems"], "new");
+        assert_eq!(b["addOptions"], serde_json::json!({ "monitor": "none", "searchForMissingAlbums": true }));
+        assert!(add_body(AddTarget::Artist, &serde_json::json!([]), &choice).is_none());
+    }
+
     use super::*;
 
     #[test]

@@ -70,7 +70,7 @@ In the Small layout, `o` opens the detail pane on any level, because Enter drill
 
 Monitor toggles apply at once. Searches, grabs and deletes ask first, and the confirm shows the request and the file path, quality and size. Releases are sorted approved first, then by custom format score, then by size, and the detail lists the service's rejection reasons verbatim. After a change the library and every open level are fetched again.
 
-`a` switches the Media view to add: it opens the query line, runs `series/lookup` or `movie/lookup` for the service in view, and Enter on a result opens the add form (quality profile, root folder, monitor option, then `POST /series` or `/movie`). Esc goes back to the library. Lidarr has no add flow in arrtui.
+`a` switches the Media view to add: it opens the query line, runs `series/lookup`, `movie/lookup` or `artist/lookup` for the service in view, and Enter on a result opens the add form. The form has a quality profile, root folder, monitor option and search toggle, then sends `POST /series`, `/movie` or `/artist`. For Lidarr the form adds a metadata profile and `monitorNewItems` (all, new, none). It follows Lidarr's own add-artist form: the metadata profile "None" isn't offered, `monitored` is always true, and `monitor` (all, future, missing, existing, first, latest, none) picks the albums. Esc goes back to the library.
 
 The Logs view has two modes. Grouped collapses messages by pattern (numbers, paths, GUIDs and quoted strings become tokens) and shows a count, first and last seen, and units. Raw shows every record, newest first. A record's level comes from the app's own line prefix where it has one, and otherwise from journald's `PRIORITY`. The detail pane says which source was used.
 
