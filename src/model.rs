@@ -302,4 +302,7 @@ pub struct QueueRow {
     pub client: String,
     /// Raw status lines from the service, one per entry.
     pub messages: Vec<String>,
+    /// The artist, series or movie the download belongs to (`artistId` / `seriesId` /
+    /// `movieId`); `None` for SABnzbd rows.
+    pub item_id: Option<i64>,
 }

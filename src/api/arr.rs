@@ -184,6 +184,7 @@ impl ArrClient {
                 eta: j::s(r, "timeleft"),
                 client: j::s(r, "downloadClient"),
                 messages,
+                item_id: ["artistId", "seriesId", "movieId"].iter().find_map(|k| j::i(r, k)),
             });
         }
         tracing::Span::current().record("records", rows.len());

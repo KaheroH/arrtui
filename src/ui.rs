@@ -316,7 +316,114 @@ fn media_hints(app: &App) -> String {
         Some(Depth::Tracks { .. }) => format!("{leaf}x delete file  Esc back"),
         Some(Depth::Releases { .. }) => format!("{leaf}g grab  r query again  Esc back"),
     };
+    if small && app.lib.show_queue {
+        return "w back to the list".into();
+    }
+    let h = if small { format!("{h}  w queue") } else { h };
     if app.marks().is_empty() { format!("{marks}{h}") } else { format!("Esc clear marks  {marks}{h}") }
+}
+
+/// Large layout: carve the queue strip off the bottom of the list pane and draw it. Its
+/// height follows the row count (at most a third of the pane); no rows, no strip.
+fn with_queue_strip(f: &mut Frame, app: &App, p: Panes) -> Panes {
+    let Some(list) = p.list else { return p };
+    if app.profile == Profile::Small {
+        return p;
+    }
+    let rows = match app.media_queue() {
+        Some(Ok(v)) if !v.is_empty() => v.len() as u16,
+        Some(Err(_)) => 2,
+        _ => return p,
+    };
+    let h = (rows + 3).min(list.height / 3).max(4);
+    if list.height < h + 6 {
+        return p;
+    }
+    let [top, strip] = Layout::vertical([Constraint::Min(6), Constraint::Length(h)]).areas(list);
+    draw_queue_strip(f, strip, app);
+    Panes { list: Some(top), detail: p.detail }
+}
+
+/// The shown service's queue. Rows of the item under the cursor are marked `▶` and bold.
+fn draw_queue_strip(f: &mut Frame, area: Rect, app: &App) {
+    let id = app.lib_service();
+    let small = app.profile == Profile::Small;
+    let link = match app.lib.live.get(&id) {
+        Some(crate::api::live::State::Up) => "live".to_string(),
+        Some(crate::api::live::State::Connecting) => "connecting, polling every 5 s".to_string(),
+        Some(crate::api::live::State::Down(r)) => format!("polling every 5 s – live: {r}"),
+        None => "polling every 5 s – live not started".to_string(),
+    };
+    let back = if small { "  (w back)" } else { "" };
+    let rows = match app.media_queue() {
+        None => {
+            f.render_widget(Paragraph::new("loading…").block(block(format!("{} queue · {link}{back}", id.label()))), area);
+            return;
+        }
+        Some(Err(e)) => {
+            f.render_widget(
+                Paragraph::new(e.clone()).red().wrap(Wrap { trim: false }).block(block(format!("{} queue · {link}{back}", id.label()))),
+                area,
+            );
+            return;
+        }
+        Some(Ok(v)) => v,
+    };
+    let cur = app.cursor_item();
+    let mine = |r: &&crate::model::QueueRow| r.item_id.is_some() && r.item_id == cur;
+    let here = rows.iter().filter(mine).count();
+    let title = format!("{} queue — {} · {} for the cursor item, listed first · {link}{back}", id.label(), rows.len(), here);
+    // The cursor item's rows go first (service order otherwise), so they're visible however
+    // short the strip is.
+    let body: Vec<Row> = rows
+        .iter()
+        .filter(mine)
+        .chain(rows.iter().filter(|r| !mine(r)))
+        .map(|r| {
+            let mine = r.item_id.is_some() && r.item_id == cur;
+            let pct = r.progress.map(|p| format!("{p:.0}%")).unwrap_or_default();
+            let mut c = vec![Cell::from(if mine { "▶" } else { "" }), Cell::from(r.status.clone()), Cell::from(pct)];
+            if !small {
+                c.push(Cell::from(r.left.clone()));
+                c.push(Cell::from(r.eta.clone()));
+            }
+            c.push(Cell::from(r.title.clone()));
+            let row = Row::new(c);
+            if mine { row.style(Style::new().bold().yellow()) } else { row }
+        })
+        .collect();
+    let (h, w) = if small {
+        (vec!["", "status", "%", "title"], vec![Constraint::Length(1), Constraint::Length(22), Constraint::Length(4), Constraint::Fill(1)])
+    } else {
+        (
+            vec!["", "status", "%", "left", "eta", "title"],
+            vec![
+                Constraint::Length(1),
+                Constraint::Length(30),
+                Constraint::Length(4),
+                Constraint::Length(10),
+                Constraint::Length(11),
+                Constraint::Fill(1),
+            ],
+        )
+    };
+    f.render_widget(table(body, &w, h, title), area);
+}
+
+/// Queue rows of one item with their raw status lines, for the detail pane.
+fn item_queue_section(app: &App, item: i64) -> Option<Section> {
+    let Some(Ok(rows)) = app.media_queue() else { return None };
+    let mut kv: Vec<(&str, String)> = Vec::new();
+    for r in rows.iter().filter(|r| r.item_id == Some(item)) {
+        kv.push(("download", r.title.clone()));
+        kv.push(("status", r.status.clone()));
+        kv.push(("progress", format!("{} · {} left · eta {}", r.progress.map(|p| format!("{p:.0}%")).unwrap_or_default(), r.left, r.eta)));
+        kv.push(("client", r.client.clone()));
+        for m in &r.messages {
+            kv.push(("message", m.clone()));
+        }
+    }
+    (!kv.is_empty()).then(|| Section::kv("Queue (this item)", kv))
 }
 
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
@@ -784,6 +891,8 @@ fn poster_detail(
 fn draw_media(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     if app.lib.adding && app.lib.stack.is_empty() {
         draw_add(f, area, app, gfx);
+    } else if app.profile == Profile::Small && app.lib.show_queue {
+        draw_queue_strip(f, area, app);
     } else if app.lib.stack.is_empty() {
         draw_library(f, area, app, gfx);
     } else {
@@ -933,6 +1042,7 @@ fn draw_library(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     let id = ServiceId::LIBRARIES[app.lib.idx];
     let small = app.profile == Profile::Small;
     let p = panes(app, area, 62);
+    let p = with_queue_strip(f, app, p);
     if let Some(Err(e)) = app.lib.data.get(&id) {
         let e = e.clone();
         f.render_widget(Paragraph::new(e).red().wrap(Wrap { trim: false }).block(block(format!("{} library", id.label()))), area);
@@ -1008,6 +1118,7 @@ fn draw_library(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                 );
                 s.rows.retain(|r| !r[1].is_empty());
                 let mut secs = vec![s];
+                secs.extend(item_queue_section(app, it.id));
                 if let Some(sel) = app.selection_facts() {
                     secs.insert(0, Section::kv("Selection (marked rows)", sel));
                 }
@@ -1085,6 +1196,7 @@ fn placeholder(f: &mut Frame, area: Rect, title: String, state: Option<&String>,
 fn draw_depth(f: &mut Frame, area: Rect, app: &mut App) {
     let small = app.profile == Profile::Small;
     let p = panes(app, area, 62);
+    let p = with_queue_strip(f, app, p);
     let w = p.detail.map(|d| d.width).unwrap_or(80);
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut header: Vec<&str> = Vec::new();
@@ -1320,6 +1432,9 @@ fn draw_depth(f: &mut Frame, area: Rect, app: &mut App) {
     }
     if let Some(sel) = app.selection_facts() {
         facts.insert(0, Section::kv("Selection (marked rows)", sel));
+    }
+    if let Some(i) = app.cursor_item() {
+        facts.extend(item_queue_section(app, i));
     }
     if let Some(det) = p.detail {
         let mut lines = section_lines(&facts, w);

@@ -99,6 +99,7 @@ impl SabClient {
                 eta: j::s(s, "timeleft"),
                 client: format!("cat={} prio={}", j::s(s, "cat"), j::s(s, "priority")),
                 messages: vec![format!("nzo_id: {}", j::s(s, "nzo_id"))],
+                item_id: None,
             })
             .collect::<Vec<_>>();
         tracing::debug!(slots = rows.len(), "sab queue fetched");
@@ -134,6 +135,7 @@ impl SabClient {
                     eta: completed,
                     client: format!("cat={}", j::s(s, "category")),
                     messages,
+                    item_id: None,
                 }
             })
             .collect::<Vec<_>>();

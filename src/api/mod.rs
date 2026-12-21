@@ -2,6 +2,7 @@
 
 pub mod arr;
 pub mod jellyfin;
+pub mod live;
 pub mod sab;
 pub mod seerr;
 

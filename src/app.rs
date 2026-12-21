@@ -2,7 +2,7 @@
 //! spawned actions that report back through `Msg`.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -15,7 +15,7 @@ use ratatui::widgets::TableState;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    api::Clients,
+    api::{live, Clients},
     config::{Config, LayoutMode},
     gfx::Gfx,
     logs::{Level, Record, Store},
@@ -53,6 +53,31 @@ pub enum Msg {
     Changed(Result<String, String>),
     Metrics(Result<crate::metrics::Sample, String>),
     Counters(ServiceId, Result<crate::metrics::Counters, String>),
+    /// A SignalR push event from a library service.
+    Live(ServiceId, live::Event),
+    LiveState(ServiceId, live::State),
+    /// One library service's queue, for the Media queue strip.
+    MediaQueue(ServiceId, Result<Vec<QueueRow>, String>),
+}
+
+/// Push events arrive in bursts (one `trackfile`, `track` and `album` per imported file), so
+/// they are collected for `LIVE_DEBOUNCE` and turned into one refetch per kind.
+pub const LIVE_DEBOUNCE: Duration = Duration::from_millis(750);
+/// Without a live connection, the shown service's queue and library are polled this often.
+pub const POLL_QUEUE: Duration = Duration::from_secs(5);
+pub const POLL_LIBRARY: Duration = Duration::from_secs(30);
+
+/// Refetches owed to one service, from push events since `due - LIVE_DEBOUNCE`.
+#[derive(Debug)]
+pub struct Pending {
+    pub due: Instant,
+    pub queue: bool,
+    pub library: bool,
+    /// Items whose drill-down data (albums, tracks, episodes, files) changed.
+    pub items: BTreeSet<i64>,
+    /// Children events that named no item.
+    pub children_unknown: bool,
+    pub events: u32,
 }
 
 /// Charts take new data at most this often. Every change is a new image (re-encoded, and over
@@ -256,6 +281,17 @@ pub struct LibState {
     pub marks: Vec<BTreeSet<i64>>,
     /// Row index of the last Space, where `v` starts its range.
     pub anchor: Option<usize>,
+    /// Per-service queue for the strip under the list, and when it was fetched.
+    pub queue: HashMap<ServiceId, Result<Vec<QueueRow>, String>>,
+    pub queue_at: HashMap<ServiceId, Instant>,
+    pub library_at: HashMap<ServiceId, Instant>,
+    /// SignalR connection state per service; absent = never started (no API key).
+    pub live: HashMap<ServiceId, live::State>,
+    /// Services whose cached library changed while not shown; reloaded when shown.
+    pub stale: HashSet<ServiceId>,
+    pub pending: HashMap<ServiceId, Pending>,
+    /// Small layout: the queue strip replaces the list (`w`).
+    pub show_queue: bool,
 }
 
 #[derive(Default)]
@@ -435,6 +471,21 @@ impl App {
         self.refresh_dashboard();
         self.start_speed_sampler();
         self.start_metrics_samplers();
+        self.start_live();
+    }
+
+    /// One SignalR connection per library service (`api::live`).
+    fn start_live(&mut self) {
+        if let Some(e) = &self.clients.key_error {
+            tracing::info!(reason = %e, "live updates not started: no API key; Media polls instead");
+            return;
+        }
+        for id in ServiceId::LIBRARIES {
+            let Some(c) = self.clients.arr.get(&id) else { continue };
+            let (http, tx) = (c.http.clone(), self.tx.clone());
+            self.lib.live.insert(id, live::State::Connecting);
+            spawn_action("live_updates", async move { live::run(http, tx).await });
+        }
     }
 
     /// Units and host every `SAMPLE_EVERY`, API counters every `COUNTERS_EVERY`.
@@ -818,13 +869,107 @@ impl App {
     }
 
     fn refresh_library(&mut self) {
-        let id = self.lib_service();
+        self.fetch_library(self.lib_service(), true);
+    }
+
+    /// `loud` shows "loading…" in the list title; live and poll refreshes stay quiet.
+    fn fetch_library(&mut self, id: ServiceId, loud: bool) {
         let Some(client) = self.clients.arr.get(&id).cloned() else { return };
-        self.lib.loading = true;
+        self.lib.loading |= loud;
+        self.lib.library_at.insert(id, Instant::now());
+        self.lib.stale.remove(&id);
         let tx = self.tx.clone();
         spawn_action("refresh_library", async move {
             let _ = tx.send(Msg::Library(id, client.library().await.map_err(|e| e.to_string())));
         });
+    }
+
+    fn fetch_media_queue(&mut self, id: ServiceId) {
+        let Some(client) = self.clients.arr.get(&id).cloned() else { return };
+        self.lib.queue_at.insert(id, Instant::now());
+        let tx = self.tx.clone();
+        spawn_action("media_queue", async move {
+            let _ = tx.send(Msg::MediaQueue(id, client.queue().await.map_err(|e| e.to_string())));
+        });
+    }
+
+    pub fn live_up(&self, id: ServiceId) -> bool {
+        matches!(self.lib.live.get(&id), Some(live::State::Up))
+    }
+
+    /// Turn the events collected for each service into refetches, once `LIVE_DEBOUNCE` has
+    /// passed since the first of them.
+    fn flush_live(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ServiceId> = self.lib.pending.iter().filter(|(_, p)| p.due <= now).map(|(id, _)| *id).collect();
+        for id in due {
+            let Some(p) = self.lib.pending.remove(&id) else { continue };
+            let shown = self.tab == Tab::Media && id == self.lib_service();
+            let root = self.lib.stack.first().and_then(depth_item).map(|i| i.id);
+            let children_here = p.children_unknown || root.is_some_and(|r| p.items.contains(&r));
+            tracing::debug!(
+                service = %id, events = p.events, queue = p.queue, library = p.library, items = ?p.items,
+                children_unknown = p.children_unknown, shown, ?root, children_here,
+                "live events flushed"
+            );
+            if p.queue {
+                self.fetch_media_queue(id);
+                if self.tab == Tab::Activity {
+                    tracing::debug!("Activity queue refetched because a queue event arrived");
+                    self.refresh_queue();
+                }
+            }
+            // Children changes alter the list's counts too (have, size), so both reload the list.
+            if p.library || !p.items.is_empty() || p.children_unknown {
+                if shown {
+                    self.fetch_library(id, false);
+                    if children_here || p.library {
+                        tracing::debug!("drill-down refetched because its item changed");
+                        self.refresh_levels();
+                    }
+                } else {
+                    tracing::debug!(service = %id, "library marked stale: changed while not shown");
+                    self.lib.stale.insert(id);
+                    self.lib.series.retain(|(s, _), _| *s != id);
+                    self.lib.albums.retain(|(s, _), _| *s != id);
+                    self.lib.tracks.retain(|(s, _), _| *s != id);
+                }
+            }
+        }
+    }
+
+    /// The shown service: reload what's missing or stale, and poll when there's no live
+    /// connection.
+    fn keep_media_fresh(&mut self) {
+        let id = self.lib_service();
+        let up = self.live_up(id);
+        let old = |m: &HashMap<ServiceId, Instant>, d: Duration| m.get(&id).is_none_or(|t| t.elapsed() >= d);
+        // A first load still in flight isn't repeated before the HTTP timeout (15 s).
+        let missing = !self.lib.data.contains_key(&id);
+        if (missing && old(&self.lib.library_at, Duration::from_secs(15))) || (!missing && self.lib.stale.contains(&id)) {
+            self.fetch_library(id, missing);
+        } else if !missing && !up && old(&self.lib.library_at, POLL_LIBRARY) {
+            tracing::debug!(service = %id, "library polled: no live connection");
+            self.fetch_library(id, false);
+        }
+        if (!up || !self.lib.queue.contains_key(&id)) && old(&self.lib.queue_at, POLL_QUEUE) {
+            self.fetch_media_queue(id);
+        }
+    }
+
+    /// The artist, series or movie under the cursor: the drill-down's root item, else the
+    /// library-list row.
+    pub fn cursor_item(&self) -> Option<i64> {
+        if let Some(i) = self.lib.stack.first().and_then(depth_item) {
+            return Some(i.id);
+        }
+        let list = self.lib_filtered();
+        self.lib.table.selected().and_then(|i| list.get(i)).map(|x| x.id)
+    }
+
+    /// Queue rows for the shown service.
+    pub fn media_queue(&self) -> Option<&Result<Vec<QueueRow>, String>> {
+        self.lib.queue.get(&self.lib_service())
     }
 
     fn refresh_queue(&mut self) {
@@ -1033,10 +1178,67 @@ impl App {
             },
             Msg::Library(id, r) => {
                 self.lib.loading = false;
+                // Live reloads can add or reorder rows; keep the cursor on the same item.
+                let shown = id == self.lib_service();
+                let before = if shown {
+                    let list = self.lib_filtered();
+                    self.lib.table.selected().and_then(|i| list.get(i)).map(|x| x.id)
+                } else {
+                    None
+                };
                 self.lib.data.insert(id, r);
-                if self.lib.table.selected().is_none() {
-                    self.lib.table.select(Some(0));
+                if shown {
+                    let list = self.lib_filtered();
+                    let n = list.len();
+                    let at = before.and_then(|b| list.iter().position(|x| x.id == b));
+                    let cur = self.lib.table.selected().unwrap_or(0);
+                    self.lib.table.select((n > 0).then(|| at.unwrap_or(cur.min(n - 1))));
                 }
+            }
+            Msg::MediaQueue(id, r) => {
+                if let Ok(rows) = &r {
+                    tracing::debug!(service = %id, rows = rows.len(), "media queue updated");
+                }
+                self.lib.queue.insert(id, r);
+            }
+            Msg::LiveState(id, st) => {
+                tracing::debug!(service = %id, state = ?st, "live state");
+                let was_up = self.live_up(id);
+                self.lib.live.insert(id, st);
+                // Events missed while down: reload everything for this service once it's back.
+                if !was_up && self.live_up(id) && self.lib.data.contains_key(&id) {
+                    let p = self.lib.pending.entry(id).or_insert_with(|| Pending {
+                        due: Instant::now(),
+                        queue: false,
+                        library: false,
+                        items: BTreeSet::new(),
+                        children_unknown: false,
+                        events: 0,
+                    });
+                    p.queue = true;
+                    p.library = true;
+                    p.children_unknown = true;
+                }
+            }
+            Msg::Live(id, e) => {
+                let p = self.lib.pending.entry(id).or_insert_with(|| Pending {
+                    due: Instant::now() + LIVE_DEBOUNCE,
+                    queue: false,
+                    library: false,
+                    items: BTreeSet::new(),
+                    children_unknown: false,
+                    events: 0,
+                });
+                p.events += 1;
+                match (e.kind, e.item) {
+                    (live::Kind::Queue, _) => p.queue = true,
+                    (live::Kind::Library, _) => p.library = true,
+                    (live::Kind::Children, Some(i)) => {
+                        p.items.insert(i);
+                    }
+                    (live::Kind::Children, None) => p.children_unknown = true,
+                }
+                self.flush_live();
             }
             Msg::Queue(rows, errors) => {
                 self.queue.loading = false;
@@ -1139,8 +1341,10 @@ impl App {
         match self.tab {
             Tab::Status if stale(self.dash.last, 15) => self.refresh_dashboard(),
             Tab::Activity if stale(self.queue.last, 5) => self.refresh_queue(),
+            Tab::Media => self.keep_media_fresh(),
             _ => {}
         }
+        self.flush_live();
     }
 
     // ---------- input ----------
@@ -1210,7 +1414,7 @@ impl App {
         self.tab = t;
         self.detail = false;
         match t {
-            Tab::Media if !self.lib.data.contains_key(&self.lib_service()) => self.refresh_library(),
+            Tab::Media => self.keep_media_fresh(),
             Tab::Activity => self.refresh_queue(),
             Tab::Config => self.refresh_config(false),
             _ => {}
@@ -1534,6 +1738,11 @@ impl App {
     /// Reload the library list and every level of the drill-down (after a change).
     fn refresh_media(&mut self) {
         self.refresh_library();
+        self.refresh_levels();
+    }
+
+    /// Reload every level of the drill-down.
+    fn refresh_levels(&mut self) {
         let mut series = Vec::new();
         let mut albums = Vec::new();
         let mut tracks = Vec::new();
@@ -1718,6 +1927,13 @@ impl App {
                 }
             }
             self.lib.scroll = 0;
+        }
+        if small && !self.lib.adding && (key.code == KeyCode::Char('w') || (esc && self.lib.show_queue)) {
+            // Small layout: the queue strip is one key away and replaces the list.
+            self.lib.show_queue = !self.lib.show_queue && !esc;
+            self.detail = false;
+            tracing::debug!(show_queue = self.lib.show_queue, "media queue toggled");
+            return;
         }
         if esc {
             let n = self.marks().len();
@@ -2156,9 +2372,8 @@ impl App {
                 self.lib.anchor = None;
                 self.lib.adding = false;
                 self.detail = false;
-                if !self.lib.data.contains_key(&self.lib_service()) {
-                    self.refresh_library();
-                }
+                self.lib.show_queue = false;
+                self.keep_media_fresh();
             }
             KeyCode::Char('a') => match self.add_target() {
                 Some(t) => {
@@ -2260,6 +2475,14 @@ fn describe_files(files: &[(String, crate::model::FileInfo)]) -> String {
         out.push_str(&format!("\n  … and {} more", files.len() - 6));
     }
     out
+}
+
+/// The library item a drill-down level belongs to (`None` for interactive search results).
+fn depth_item(d: &Depth) -> Option<&LibItem> {
+    match d {
+        Depth::Seasons { item, .. } | Depth::Episodes { item, .. } | Depth::Albums { item, .. } | Depth::Tracks { item, .. } => Some(item),
+        Depth::Releases { .. } => None,
+    }
 }
 
 #[cfg(test)]
