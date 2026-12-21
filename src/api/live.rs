@@ -95,7 +95,7 @@ pub fn parse_frame(text: &str) -> (Vec<Event>, bool) {
 /// Keep one SignalR connection to `http`'s service open for the life of the app, reconnecting
 /// with backoff (1 s doubling to 30 s). Sends `Msg::LiveState` on every state change and
 /// `Msg::Live` per relevant event.
-#[tracing::instrument(name = "live", skip_all, fields(service = %http.service))]
+#[tracing::instrument(name = "live", skip_all, fields(service = %http.service, peer = %http.service))]
 pub async fn run(http: Http, tx: UnboundedSender<Msg>) {
     let id = http.service;
     let mut backoff = Duration::from_secs(1);

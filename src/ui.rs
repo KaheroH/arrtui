@@ -210,15 +210,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(2)]).areas(f.area());
 
-    draw_breadcrumb(f, head, app);
-    match app.tab {
-        Tab::Status => draw_dashboard(f, body, app, &mut gfx),
-        Tab::Media => draw_media(f, body, app, &mut gfx),
-        Tab::Activity => draw_queue(f, body, app, &mut gfx),
-        Tab::Logs => draw_logs(f, body, app, &mut gfx),
-        Tab::Config => draw_config(f, body, app),
+    if app.flow_open {
+        // Full screen: flowmap draws its own header and key footer.
+        app.flow.render(f, f.area());
+    } else {
+        draw_breadcrumb(f, head, app);
+        match app.tab {
+            Tab::Status => draw_dashboard(f, body, app, &mut gfx),
+            Tab::Media => draw_media(f, body, app, &mut gfx),
+            Tab::Activity => draw_queue(f, body, app, &mut gfx),
+            Tab::Logs => draw_logs(f, body, app, &mut gfx),
+            Tab::Config => draw_config(f, body, app),
+        }
+        draw_footer(f, foot, app);
     }
-    draw_footer(f, foot, app);
 
     match &app.modal {
         Some(Modal::Help) => draw_help(f, app, &gfx),
@@ -439,7 +444,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         Some(m) => Line::from(m.yellow()),
         None if small && app.detail && app.tab != Tab::Media => Line::from("Esc back  j/k scroll  ? help".dark_gray()),
         None if small && app.detail => Line::from(format!("Esc back  j/k scroll  {}", media_hints(app)).dark_gray()),
-        None => Line::from(format!("? help  q quit  {}", hints(app, app.tab)).dark_gray()),
+        None => Line::from(format!("? help  T flow  q quit  {}", hints(app, app.tab)).dark_gray()),
     };
     f.render_widget(Paragraph::new(line1), l1);
     let line2 = if let Some((msg, err, _)) = &app.flash {
@@ -1810,7 +1815,8 @@ fn draw_help(f: &mut Frame, app: &App, gfx: &Gfx) {
     f.render_widget(Clear, area);
     let mut lines: Vec<Line> = vec![
         Line::from("Global".bold()),
-        Line::from("  1-5 views  Tab/] next  Shift-Tab/[ prev  r refresh  L layout  ? help  q quit"),
+        Line::from("  1-5 views  Tab/] next  Shift-Tab/[ prev  r refresh  L layout  T flow  ? help  q quit"),
+        Line::from("  T flow    arrtui's own topology, logs and traces; arrows/h n e i select, Enter trace, Esc/q/T close"),
         Line::from(format!(
             "  layout: {:?}{} (auto: small below {} columns)",
             app.profile,

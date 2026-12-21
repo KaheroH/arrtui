@@ -9,7 +9,11 @@ rustPlatform.buildRustPackage {
     root = ./.;
     fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
   };
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    # git dependencies need a fixed-output hash; update it whenever the flowmap rev changes.
+    outputHashes."flowmap-0.1.0" = "sha256-ZiEn0mzO2CZGc5N/F1BQ09HKDmKVCRot2yoIPdYIuSo=";
+  };
 
   nativeBuildInputs = [ makeWrapper ];
   # journalctl/systemctl and git are called at runtime; nixos-rebuild, sudo and $EDITOR come

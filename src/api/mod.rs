@@ -93,7 +93,7 @@ impl Http {
     #[tracing::instrument(
         name = "http",
         skip_all,
-        fields(service = %self.service, method = %method, path = %path, timeout_s = timeout.map(|t| t.as_secs()),
+        fields(service = %self.service, peer = %self.service, method = %method, path = %path, timeout_s = timeout.map(|t| t.as_secs()),
                status = field::Empty, bytes = field::Empty, elapsed_ms = field::Empty),
         err(Display, level = "warn")
     )]
@@ -282,7 +282,7 @@ pub mod json {
 }
 
 /// GET an absolute URL (poster CDN). Errors carry the host only, not the full URL.
-#[tracing::instrument(skip(client), fields(host = tracing::field::Empty, status = tracing::field::Empty, bytes = tracing::field::Empty), err(Display, level = "warn"))]
+#[tracing::instrument(skip(client), fields(peer = "poster-cdn", host = tracing::field::Empty, status = tracing::field::Empty, bytes = tracing::field::Empty), err(Display, level = "warn"))]
 pub async fn fetch_remote(client: &Client, url: &str) -> Result<Vec<u8>, String> {
     let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     Span::current().record("host", host.as_str());

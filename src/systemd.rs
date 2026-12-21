@@ -35,6 +35,7 @@ pub struct Snapshot {
 
 const PROPS: &str = "Id,ActiveState,SubState,Result,ActiveEnterTimestamp,NRestarts,MainPID,MemoryCurrent,NextElapseUSecRealtime,LastTriggerUSec";
 
+#[tracing::instrument(level = "debug", fields(peer = "systemctl"))]
 async fn run(args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("systemctl");
     cmd.args(args).kill_on_drop(true);

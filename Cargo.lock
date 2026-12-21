@@ -120,6 +120,7 @@ dependencies = [
  "color-eyre",
  "crossterm",
  "dirs",
+ "flowmap",
  "futures",
  "image",
  "libc",
@@ -918,6 +919,18 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flowmap"
+version = "0.1.0"
+source = "git+https://github.com/KaheroH/flowmap?rev=2e33cf8708a32e5909119d4e5b6bc01d23cf24f8#2e33cf8708a32e5909119d4e5b6bc01d23cf24f8"
+dependencies = [
+ "chrono",
+ "ratatui",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
 ]
 
 [[package]]

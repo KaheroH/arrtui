@@ -123,6 +123,8 @@ pub fn log_dir() -> PathBuf {
 
 pub struct Telemetry {
     pub _guard: WorkerGuard,
+    /// In-memory topology and records for the flow view (`T`).
+    pub flow: flowmap::Flow,
     pub status: StatusSink,
     pub dir: PathBuf,
 }
@@ -142,6 +144,10 @@ pub fn init() -> Result<Telemetry> {
 
     let filter = EnvFilter::try_from_env("ARRTUI_LOG")
         .unwrap_or_else(|_| EnvFilter::new("info,arrtui=debug"));
+    // Same directives as the file layer, so the flow view shows exactly what the log file has.
+    let flow_filter = EnvFilter::try_from_env("ARRTUI_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,arrtui=debug"));
+    let (flow_layer, flow) = flowmap::layer(&topology());
     let status = StatusSink::default();
 
     tracing_subscriber::registry()
@@ -154,6 +160,7 @@ pub fn init() -> Result<Telemetry> {
                 .with_filter(filter),
         )
         .with(StatusLayer { sink: status.clone() })
+        .with(flow_layer.with_filter(flow_filter))
         .with(tracing_error::ErrorLayer::default())
         .init();
 
@@ -164,5 +171,74 @@ pub fn init() -> Result<Telemetry> {
     }));
 
     tracing::info!(log_dir = %dir.display(), version = env!("CARGO_PKG_VERSION"), "telemetry initialised");
-    Ok(Telemetry { _guard: guard, status, dir })
+    tracing::debug!(capacity = flowmap::DEFAULT_CAPACITY, "flow layer installed with the file layer's filter");
+    Ok(Telemetry { _guard: guard, flow, status, dir })
+}
+
+/// arrtui's components, left to right in the direction data flows: the UI starts actions, host
+/// collectors and API clients run them, API clients go through the shared HTTP helper, and every
+/// span with a `peer` field (services, journald, systemctl, git, poster CDN) lands in Services.
+/// `arrtui` alone catches the binary root (main.rs) and any module not listed.
+pub fn topology() -> flowmap::Topology {
+    flowmap::Topology::new("arrtui")
+        .column("UI")
+        .node("ui", "UI loop", &["arrtui::app", "arrtui::ui", "arrtui::gfx"])
+        .node("actions", "actions", &["arrtui::telemetry"])
+        .node("main", "main", &["arrtui"])
+        .column("Host")
+        .node("systemd", "systemd", &["arrtui::systemd"])
+        .node("logs", "journal logs", &["arrtui::logs"])
+        .node("metrics", "metrics", &["arrtui::metrics"])
+        .node("nixcfg", "nix config", &["arrtui::nixcfg", "arrtui::config"])
+        .column("Clients")
+        .node("arr", "*arr API", &["arrtui::api::arr"])
+        .node("sab", "SABnzbd API", &["arrtui::api::sab"])
+        .node("jellyfin-api", "Jellyfin API", &["arrtui::api::jellyfin"])
+        .node("seerr-api", "Seerr API", &["arrtui::api::seerr"])
+        .node("live", "SignalR live", &["arrtui::api::live"])
+        .column("HTTP")
+        .node("http", "HTTP", &["arrtui::api"])
+        .externals("Services")
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use ratatui::{backend::TestBackend, Terminal};
+    use tracing_subscriber::prelude::*;
+
+    /// Spans on arrtui's real targets land on the declared nodes, peers create Services nodes,
+    /// and the view renders them. Prints the screen for eyeballing with `--nocapture`.
+    #[test]
+    fn topology_places_real_targets() {
+        let (layer, flow) = flowmap::layer(&super::topology());
+        let sub = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(sub, || {
+            let action = tracing::info_span!(target: "arrtui::telemetry", "action", action = "refresh_queue", trace_id = "0123456789abcdef");
+            let _a = action.enter();
+            tracing::info!(target: "arrtui::app", tab = "Activity", "refresh requested");
+            let call = tracing::info_span!(target: "arrtui::api::sab", "queue");
+            let _c = call.enter();
+            let http = tracing::info_span!(target: "arrtui::api", "http", service = "sabnzbd", peer = "sabnzbd", method = "GET", path = "/api");
+            let _h = http.enter();
+            tracing::warn!(target: "arrtui::api", status = 503, "HTTP 503 from sabnzbd");
+            drop(_h);
+            drop(_c);
+            let sys = tracing::debug_span!(target: "arrtui::systemd", "run", peer = "systemctl");
+            let _s = sys.enter();
+            tracing::debug!(target: "arrtui::systemd", units = 9, "systemctl show parsed");
+        });
+        let mut view = flowmap::FlowView::new(flow.clone());
+        let mut term = Terminal::new(TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| view.render(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let screen: String = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        println!("{screen}");
+        for want in ["UI loop", "SABnzbd API", "HTTP", "sabnzbd", "systemctl", "Services"] {
+            assert!(screen.contains(want), "missing {want}");
+        }
+        let (_, warn, _) = flow.health_counts();
+        assert_eq!(warn, 1, "the HTTP node has one warning");
+    }
 }

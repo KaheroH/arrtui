@@ -283,7 +283,7 @@ impl Store {
 }
 
 /// Stream journald for `units` into the app until the process exits. Sends batches.
-#[tracing::instrument(skip(tx, units), fields(units = units.len()))]
+#[tracing::instrument(skip(tx, units), fields(peer = "journald", units = units.len()))]
 pub async fn stream(label: &'static str, units: Vec<String>, history_lines: u32, tx: UnboundedSender<Msg>) {
     if units.is_empty() {
         tracing::info!("no units to follow");

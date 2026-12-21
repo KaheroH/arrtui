@@ -73,7 +73,7 @@ async fn main() -> Result<()> {
         }
     };
     color_eyre::install()?;
-    let Telemetry { _guard, status, dir } = telemetry::init()?;
+    let Telemetry { _guard, flow, status, dir } = telemetry::init()?;
     // reqwest is built without a default TLS provider. ring keeps the build free of cmake
     // (aws-lc-rs needs it); rustls deprecates ring only for lacking post-quantum key exchange,
     // and TLS is used solely to download public poster images.
@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
         return r;
     }
     let clients = Arc::new(api::Clients::build(&cfg));
-    let result = run(&mut terminal, cfg, clients, status, dir, gfx).await;
+    let result = run(&mut terminal, cfg, clients, status, dir, gfx, flow).await;
     ratatui::restore();
     if let Err(e) = &result {
         tracing::error!(error = ?e, "arrtui exited with error");
@@ -130,9 +130,10 @@ async fn run(
     status: telemetry::StatusSink,
     log_dir: std::path::PathBuf,
     gfx: gfx::Gfx,
+    flow: flowmap::Flow,
 ) -> Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut app = App::new(cfg, clients, tx, status, log_dir, gfx);
+    let mut app = App::new(cfg, clients, tx, status, log_dir, gfx, flow);
     app.start();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));

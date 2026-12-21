@@ -317,7 +317,7 @@ fn gpus() -> Vec<GpuUse> {
 }
 
 /// One sample of every unit and the host.
-#[tracing::instrument(skip(fs_paths), err(Display))]
+#[tracing::instrument(skip(fs_paths), fields(peer = "systemctl"), err(Display))]
 pub async fn sample(fs_paths: &[String]) -> Result<Sample, String> {
     let mut cmd = Command::new("systemctl");
     let units: Vec<String> = ServiceId::ALL.iter().map(|s| s.unit()).collect();

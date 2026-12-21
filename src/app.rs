@@ -370,6 +370,9 @@ pub struct App {
     pub sab_speed: VecDeque<(DateTime<Local>, f64)>,
     pub charts: ChartSnaps,
     pub metrics: crate::metrics::Metrics,
+    /// Topology and trace view of arrtui's own telemetry. Full-screen while `flow_open`.
+    pub flow: flowmap::FlowView,
+    pub flow_open: bool,
 }
 
 /// Move a selection by `delta` within `len` items, clamped.
@@ -397,6 +400,7 @@ impl App {
         status: StatusSink,
         log_dir: PathBuf,
         gfx: Gfx,
+        flow: flowmap::Flow,
     ) -> Self {
         let mut dash = Dash::default();
         dash.table.select(Some(0));
@@ -416,6 +420,8 @@ impl App {
             sab_speed: VecDeque::new(),
             charts: ChartSnaps::default(),
             metrics: Default::default(),
+            flow: flowmap::FlowView::new(flow),
+            flow_open: false,
             logs: LogState {
                 store: Store::new(20_000),
                 grouped: true,
@@ -1366,8 +1372,16 @@ impl App {
             self.on_modal_key(key);
             return;
         }
+        if self.flow_open {
+            self.on_flow_key(key);
+            return;
+        }
         match key.code {
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('T') => {
+                self.flow_open = true;
+                tracing::info!(tab = ?self.tab, "flow view opened by key");
+            }
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Char(c @ '1'..='5') => self.switch_tab(Tab::ALL[c as usize - '1' as usize]),
             KeyCode::Tab | KeyCode::Char(']') => self.switch_tab(Tab::ALL[(self.tab.index() + 1) % 5]),
@@ -1451,6 +1465,22 @@ impl App {
             Input::LibraryFilter => self.lib.table.select(Some(0)),
             Input::LogFilter => self.logs.selected = 0,
             Input::SearchQuery => {}
+        }
+    }
+
+    /// The flow view gets every key first. What it leaves: Esc, q and T close it, ? opens help,
+    /// and anything else is dropped so a stray key can't act on the hidden tab.
+    fn on_flow_key(&mut self, key: KeyEvent) {
+        if self.flow.handle_key(key) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('T') => {
+                self.flow_open = false;
+                tracing::info!(key = ?key.code, "flow view closed, back to the tab");
+            }
+            KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            code => tracing::debug!(key = ?code, "key ignored: the flow view doesn't bind it and the tab underneath is hidden"),
         }
     }
 

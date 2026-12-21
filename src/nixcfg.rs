@@ -87,7 +87,7 @@ async fn capture(cmd: &mut Command) -> Result<String, String> {
 }
 
 /// `git status --short` and `git diff` for the flake repo, as lines.
-#[tracing::instrument(fields(flake_dir = %flake_dir.display()), err(Display))]
+#[tracing::instrument(fields(peer = "git", flake_dir = %flake_dir.display()), err(Display))]
 pub async fn diff(flake_dir: &Path) -> Result<Vec<String>, String> {
     let status = capture(Command::new("git").arg("-C").arg(flake_dir).args(["status", "--short"])).await?;
     let diff = capture(Command::new("git").arg("-C").arg(flake_dir).args(["diff", "--no-color"])).await?;
