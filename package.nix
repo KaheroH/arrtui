@@ -12,7 +12,7 @@ rustPlatform.buildRustPackage {
   cargoLock = {
     lockFile = ./Cargo.lock;
     # git dependencies need a fixed-output hash; update it whenever the flowmap rev changes.
-    outputHashes."flowmap-0.1.0" = "sha256-ZiEn0mzO2CZGc5N/F1BQ09HKDmKVCRot2yoIPdYIuSo=";
+    outputHashes."flowmap-0.1.0" = "sha256-CTCoKRRZI4aR9meGn0DqM22nmVobyb3zna0+rBZW0BI=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
