@@ -16,7 +16,7 @@ use ratatui::{
     DefaultTerminal, Frame,
 };
 
-use crate::gfx::{self, Gfx, GfxMode, Spec, AMBER, BLUE, GREEN, GREY, RED};
+use crate::gfx::{self, Gfx, GfxMode, Spec};
 
 /// First `poster.jpg`/`folder.jpg` under `dir` (series and movie folders carry one).
 fn find_poster(dir: &Path, depth: u32) -> Option<PathBuf> {
@@ -113,12 +113,12 @@ fn column(f: &mut Frame, area: Rect, g: &mut Gfx, s: &Sample, title: &str) {
 
     // Chart
     f.render_widget(Paragraph::new("records/min (blue) and WRN+ (amber), 60 points".dark_gray()), rows[2]);
-    if !g.spec(f, rows[3], &Spec::Chart(&[(&s.all, BLUE), (&s.warn, AMBER)])) {
+    if !g.spec(f, rows[3], &Spec::Chart(&[(&s.all, gfx::info()), (&s.warn, gfx::warn())])) {
         let w = rows[3].width as usize;
         f.render_widget(
             Paragraph::new(vec![
-                Line::from(Span::styled(gfx::text_sparkline(&s.all, w), Style::new().fg(gfx::rgb(BLUE)))),
-                Line::from(Span::styled(gfx::text_sparkline(&s.warn, w), Style::new().fg(gfx::rgb(AMBER)))),
+                Line::from(Span::styled(gfx::text_sparkline(&s.all, w), Style::new().fg(gfx::rgb(gfx::info())))),
+                Line::from(Span::styled(gfx::text_sparkline(&s.warn, w), Style::new().fg(gfx::rgb(gfx::warn())))),
             ]),
             rows[3],
         );
@@ -129,14 +129,14 @@ fn column(f: &mut Frame, area: Rect, g: &mut Gfx, s: &Sample, title: &str) {
         let r = Rect { y: rows[5].y + i as u16, height: 1, ..rows[5] };
         let [label, bar] = Layout::horizontal([Constraint::Length(5), Constraint::Length(14)]).areas(r);
         f.render_widget(Paragraph::new(format!("{:>3.0}%", frac * 100.0)), label);
-        if !g.spec(f, bar, &Spec::Bar(*frac, BLUE)) {
-            f.render_widget(Paragraph::new(gfx::text_bar(*frac, bar.width as usize)).fg(gfx::rgb(BLUE)), bar);
+        if !g.spec(f, bar, &Spec::Bar(*frac, gfx::info())) {
+            f.render_widget(Paragraph::new(gfx::text_bar(*frac, bar.width as usize)).fg(gfx::rgb(gfx::info())), bar);
         }
     }
 
     // Dots
     let mut x = rows[7].x;
-    for (c, label) in [(GREEN, "active"), (AMBER, "activating"), (RED, "failed"), (GREY, "inactive")] {
+    for (c, label) in [(gfx::ok(), "active"), (gfx::warn(), "activating"), (gfx::error(), "failed"), (gfx::muted(), "inactive")] {
         let dot = Rect { x, width: 2, ..rows[7] };
         if !g.spec(f, dot, &Spec::Dot(c)) {
             f.render_widget(Paragraph::new("●").fg(gfx::rgb(c)), dot);

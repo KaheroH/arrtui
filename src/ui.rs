@@ -23,7 +23,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     api::human_bytes,
     app::{AddForm, App, Depth, Field, GroupSort, Input, Modal, PosterState, Profile, Tab},
-    gfx::{self, Gfx, Spec, AMBER, BLUE, GREEN, GREY, RED},
+    gfx::{self, Gfx, Spec},
     logs::{Level, LevelSource},
     model::{PosterSrc, Section},
     services::ServiceId,
@@ -43,10 +43,10 @@ fn level_style(l: Level) -> Style {
 
 fn state_rgb(active: &str) -> gfx::Rgb {
     match active {
-        "active" => GREEN,
-        "failed" => RED,
-        "activating" | "deactivating" | "reloading" => AMBER,
-        _ => GREY,
+        "active" => gfx::ok(),
+        "failed" => gfx::error(),
+        "activating" | "deactivating" | "reloading" => gfx::warn(),
+        _ => gfx::muted(),
     }
 }
 
@@ -539,7 +539,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                     (false, Some((all, _))) => gfx::text_sparkline(all, 14),
                     _ => String::new(),
                 };
-                cells.push(Cell::from(spark).style(Style::new().fg(gfx::rgb(BLUE))));
+                cells.push(Cell::from(spark).style(Style::new().fg(gfx::rgb(gfx::info()))));
             }
             rows.push(Row::new(cells));
         }
@@ -580,7 +580,7 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             if !small {
                 for (i, cell) in column_cells(inner, &widths, 9, offset, ServiceId::ALL.len()) {
                     if let Some((all, warn)) = rates.get(&ServiceId::ALL[i]) {
-                        gfx.spec(f, cell, &Spec::Chart(&[(all, BLUE), (warn, AMBER)]));
+                        gfx.spec(f, cell, &Spec::Chart(&[(all, gfx::info()), (warn, gfx::warn())]));
                     }
                 }
             }
@@ -595,12 +595,12 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
         let id = ServiceId::ALL[app.dash.table.selected().unwrap_or(0)];
         let us = metric_all.units.get(&id).cloned().unwrap_or_default();
         let rows = [
-            ("cpu", &us.cpu, BLUE, Fmt::Pct),
-            ("mem", &us.mem, GREEN, Fmt::Bytes),
-            ("net in", &us.net_in, BLUE, Fmt::Rate),
-            ("net out", &us.net_out, AMBER, Fmt::Rate),
-            ("disk rd", &us.disk_r, GREEN, Fmt::Rate),
-            ("disk wr", &us.disk_w, AMBER, Fmt::Rate),
+            ("cpu", &us.cpu, gfx::info(), Fmt::Pct),
+            ("mem", &us.mem, gfx::ok(), Fmt::Bytes),
+            ("net in", &us.net_in, gfx::info(), Fmt::Rate),
+            ("net out", &us.net_out, gfx::warn(), Fmt::Rate),
+            ("disk rd", &us.disk_r, gfx::ok(), Fmt::Rate),
+            ("disk wr", &us.disk_w, gfx::warn(), Fmt::Rate),
         ];
         let det = metric_block(f, gfx, det, app, metric_at, &rows);
         let mut sections = unit_sections(app, id);
@@ -782,7 +782,7 @@ fn draw_host_strip(f: &mut Frame, area: Rect, app: &App, live: &crate::metrics::
     spans.push(dim("  cpu "));
     spans.push(Span::raw(live.host.cpu.last().map(|c| format!("{c:.1}% ")).unwrap_or_default()));
     let hist = crate::metrics::series(&app.metrics.samples).host.cpu;
-    spans.push(Span::styled(gfx::text_sparkline(&hist, 10), Style::new().fg(gfx::rgb(BLUE))));
+    spans.push(Span::styled(gfx::text_sparkline(&hist, 10), Style::new().fg(gfx::rgb(gfx::info()))));
     spans.push(dim("  ram "));
     spans.push(Span::raw(format!("{} / {}", human_bytes(h.mem_total.saturating_sub(h.mem_avail) as f64), human_bytes(h.mem_total as f64))));
     for fs in &h.fs {
@@ -803,10 +803,10 @@ fn draw_host_detail(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     let (all, at) = app.chart_metrics();
     let threads = app.metrics.last().map(|s| s.host.threads).unwrap_or(0);
     let cpu_label = format!("cpu/{threads}");
-    let mut rows: Vec<(String, Vec<f64>, gfx::Rgb, Fmt)> = vec![(cpu_label, all.host.cpu.clone(), BLUE, Fmt::Pct), ("ram".into(), all.host.mem.clone(), GREEN, Fmt::Bytes)];
+    let mut rows: Vec<(String, Vec<f64>, gfx::Rgb, Fmt)> = vec![(cpu_label, all.host.cpu.clone(), gfx::info(), Fmt::Pct), ("ram".into(), all.host.mem.clone(), gfx::ok(), Fmt::Bytes)];
     for (card, busy, vcn) in &all.host.gpus {
-        rows.push((card.clone(), busy.clone(), AMBER, Fmt::Pct));
-        rows.push((format!("{card} vcn"), vcn.clone(), RED, Fmt::Pct));
+        rows.push((card.clone(), busy.clone(), gfx::warn(), Fmt::Pct));
+        rows.push((format!("{card} vcn"), vcn.clone(), gfx::error(), Fmt::Pct));
     }
     let refs: Vec<(&str, &Vec<f64>, gfx::Rgb, Fmt)> = rows.iter().map(|(l, v, c, fm)| (l.as_str(), v, *c, *fm)).collect();
     let rest = metric_block(f, gfx, area, app, at, &refs);
@@ -1465,7 +1465,7 @@ fn draw_queue(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             speeds.len(),
             taken.format("%H:%M:%S")
         );
-        chart_strip(f, gfx, chart, title, &[(&speeds, GREEN)]);
+        chart_strip(f, gfx, chart, title, &[(&speeds, gfx::ok())]);
         rest
     } else {
         area
@@ -1493,7 +1493,7 @@ fn draw_queue(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                 let mut c = vec![
                     Cell::from(r.source.short()),
                     Cell::from(r.title.clone()),
-                    Cell::from(bar).style(Style::new().fg(gfx::rgb(BLUE))),
+                    Cell::from(bar).style(Style::new().fg(gfx::rgb(gfx::info()))),
                 ];
                 if !small {
                     c.push(Cell::from(r.progress.map(|p| format!("{p:.0}%")).unwrap_or_default()));
@@ -1528,7 +1528,7 @@ fn draw_queue(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             let offset = app.queue.table.offset();
             for (i, cell) in column_cells(inner, &w, 2, offset, rows_src.len()) {
                 if let Some(pr) = rows_src[i].progress {
-                    gfx.spec(f, cell, &Spec::Bar(pr / 100.0, BLUE));
+                    gfx.spec(f, cell, &Spec::Bar(pr / 100.0, gfx::info()));
                 }
             }
         }
@@ -1584,7 +1584,7 @@ fn draw_logs(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             "records/min, last 60 min, svc={svc} — {total:.0} total, {wtotal:.0} WRN+ (amber), max {max:.0}/min, chart at {}",
             taken.format("%H:%M:%S")
         );
-        chart_strip(f, gfx, chart, title, &[(&all, BLUE), (&warn, AMBER)]);
+        chart_strip(f, gfx, chart, title, &[(&all, gfx::info()), (&warn, gfx::warn())]);
         rest
     };
     let p = panes(app, body, 62);

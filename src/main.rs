@@ -74,6 +74,9 @@ async fn main() -> Result<()> {
     };
     color_eyre::install()?;
     let Telemetry { _guard, flow, status, dir } = telemetry::init()?;
+    // Live theme reload for every mode; palette logs why if it cannot watch, and the theme
+    // stays as loaded.
+    let _theme_watch = palette::watch().ok();
     // reqwest is built without a default TLS provider. ring keeps the build free of cmake
     // (aws-lc-rs needs it); rustls deprecates ring only for lacking post-quantum key exchange,
     // and TLS is used solely to download public poster images.

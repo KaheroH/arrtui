@@ -51,11 +51,27 @@ impl GfxMode {
 }
 
 pub type Rgb = [u8; 3];
-pub const GREEN: Rgb = [92, 201, 128];
-pub const AMBER: Rgb = [232, 178, 64];
-pub const RED: Rgb = [232, 86, 86];
-pub const GREY: Rgb = [128, 128, 140];
-pub const BLUE: Rgb = [108, 160, 232];
+
+// Role colours from the live theme (KaheroH/palette). Each call reads the current theme, so the
+// next frame after a reload uses the new colours.
+pub fn ok() -> Rgb {
+    palette::current().roles.ok.array()
+}
+pub fn warn() -> Rgb {
+    palette::current().roles.warn.array()
+}
+pub fn error() -> Rgb {
+    palette::current().roles.error.array()
+}
+pub fn muted() -> Rgb {
+    palette::current().roles.muted.array()
+}
+pub fn info() -> Rgb {
+    palette::current().roles.info.array()
+}
+pub fn bg() -> Rgb {
+    palette::current().roles.bg.array()
+}
 
 /// A generated image (dot, bar, chart) not drawn for this many frames is dropped. Data images are
 /// rarely redrawn once their data moved on; 10 frames is ~10 s at the 1 s tick and covers a quick
@@ -453,7 +469,7 @@ impl Gfx {
                 }
             };
         }
-        let img = flatten(img, self.bg.unwrap_or([0, 0, 0]));
+        let img = flatten(img, self.bg.unwrap_or_else(bg));
         let bytes = (img.width() * img.height() * 4) as usize;
         let resize = if fit { Resize::Scale(Some(FilterType::CatmullRom)) } else { Resize::Fit(None) };
         match self.picker.new_protocol(img, area.as_size(), resize) {
@@ -471,7 +487,9 @@ impl Gfx {
         }
         let picture = kind == Kind::Poster;
         let mut h = DefaultHasher::new();
-        (key, area.width, area.height, self.mode).hash(&mut h);
+        // The theme generation too, so a theme reload redraws images whose colours are not in `key`
+        // (chart baselines, flattened backgrounds).
+        (key, area.width, area.height, self.mode, palette::generation()).hash(&mut h);
         let key = h.finish();
         if !self.cache.contains_key(&key) {
             let (cw, ch) = self.cell_px();
@@ -720,7 +738,7 @@ pub fn draw(spec: &Spec, w: u32, h: u32) -> DynamicImage {
             let base = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(0.0, bottom, wf, 1.0).unwrap_or_else(|| {
                 tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
             }));
-            pm.fill_path(&base, &paint(GREY, 0.18), FillRule::Winding, id, None);
+            pm.fill_path(&base, &paint(muted(), 0.18), FillRule::Winding, id, None);
             for (si, (vals, c)) in series.iter().enumerate() {
                 if vals.len() < 2 {
                     continue;
@@ -833,7 +851,7 @@ mod tests {
 
     #[test]
     fn draws_at_requested_size() {
-        for spec in [Spec::Dot(GREEN), Spec::Bar(0.4, BLUE), Spec::Chart(&[(&[1.0, 3.0, 2.0], BLUE)])] {
+        for spec in [Spec::Dot(ok()), Spec::Bar(0.4, info()), Spec::Chart(&[(&[1.0, 3.0, 2.0], info())])] {
             let img = draw(&spec, 40, 21);
             assert_eq!((img.width(), img.height()), (40, 21));
             assert!(img.to_rgba8().pixels().any(|p| p[3] > 0), "{spec:?} drew nothing");

@@ -190,6 +190,9 @@ pub fn topology() -> flowmap::Topology {
         .node("logs", "journal logs", &["arrtui::logs"])
         .node("metrics", "metrics", &["arrtui::metrics"])
         .node("nixcfg", "nix config", &["arrtui::nixcfg", "arrtui::config"])
+        // Loads ~/.config/theme/palette.toml and reloads it on change; its spans carry
+        // peer = "theme_file", which lands in Services.
+        .node("palette", "theme", &["palette"])
         .column("Clients")
         .node("arr", "*arr API", &["arrtui::api::arr"])
         .node("sab", "SABnzbd API", &["arrtui::api::sab"])

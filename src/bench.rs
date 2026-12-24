@@ -35,7 +35,7 @@ use ratatui::{
 use ratatui_image::picker::{cap_parser::QueryStdioOptions, Capability, Picker, ProtocolType};
 use serde::Serialize;
 
-use crate::gfx::{self, Gfx, GfxMode, Spec, AMBER, BLUE, GREEN, GREY, RED};
+use crate::gfx::{self, Gfx, GfxMode, Spec};
 
 /// Writer that counts what passes through it.
 struct Counting<W: Write> {
@@ -195,7 +195,7 @@ struct Data {
 
 fn data(seed: u64) -> Data {
     let mut r = Lcg(seed.wrapping_mul(7919) + 1);
-    let palette = [GREEN, AMBER, RED, GREY];
+    let palette = [gfx::ok(), gfx::warn(), gfx::error(), gfx::muted()];
     Data {
         dots: (0..9).map(|i| palette[(i + seed as usize) % 4]).collect(),
         spark: (0..9).map(|_| (r.series(60, 40.0), r.series(60, 5.0))).collect(),
@@ -219,28 +219,28 @@ fn draw_case(f: &mut ratatui::Frame, g: &mut Gfx, case: Case, d: &Data, poster: 
         Case::Sparkline => {
             for (i, (all, warn)) in d.spark.iter().enumerate() {
                 let r = Rect::new(1, 1 + i as u16, 14, 1);
-                if !g.spec(f, r, &Spec::Chart(&[(all, BLUE), (warn, AMBER)])) {
-                    f.render_widget(Paragraph::new(gfx::text_sparkline(all, 14)).fg(gfx::rgb(BLUE)), r);
+                if !g.spec(f, r, &Spec::Chart(&[(all, gfx::info()), (warn, gfx::warn())])) {
+                    f.render_widget(Paragraph::new(gfx::text_sparkline(all, 14)).fg(gfx::rgb(gfx::info())), r);
                 }
             }
         }
         Case::Bar => {
             for (i, frac) in d.bars.iter().enumerate() {
                 let r = Rect::new(1, 1 + i as u16, 12, 1);
-                if !g.spec(f, r, &Spec::Bar(*frac, BLUE)) {
-                    f.render_widget(Paragraph::new(gfx::text_bar(*frac, 12)).fg(gfx::rgb(BLUE)), r);
+                if !g.spec(f, r, &Spec::Bar(*frac, gfx::info())) {
+                    f.render_widget(Paragraph::new(gfx::text_bar(*frac, 12)).fg(gfx::rgb(gfx::info())), r);
                 }
             }
         }
         Case::ChartStrip => {
             let r = Rect::new(1, 1, a.width.saturating_sub(2), 4);
             let (all, warn) = &d.chart;
-            if !g.spec(f, r, &Spec::Chart(&[(all, BLUE), (warn, AMBER)])) {
+            if !g.spec(f, r, &Spec::Chart(&[(all, gfx::info()), (warn, gfx::warn())])) {
                 let w = r.width as usize;
                 f.render_widget(
                     Paragraph::new(vec![
-                        Line::from(Span::styled(gfx::text_sparkline(all, w), Style::new().fg(gfx::rgb(BLUE)))),
-                        Line::from(Span::styled(gfx::text_sparkline(warn, w), Style::new().fg(gfx::rgb(AMBER)))),
+                        Line::from(Span::styled(gfx::text_sparkline(all, w), Style::new().fg(gfx::rgb(gfx::info())))),
+                        Line::from(Span::styled(gfx::text_sparkline(warn, w), Style::new().fg(gfx::rgb(gfx::warn())))),
                     ]),
                     r,
                 );
