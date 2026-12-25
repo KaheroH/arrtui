@@ -15,6 +15,7 @@ rustPlatform.buildRustPackage {
     outputHashes = {
       "flowmap-0.1.0" = "sha256-Q1QzvToWi9Q9NpPMoG7jx/KFU0aMYLEL0WsSYzea5J0=";
       "palette-0.1.0" = "sha256-uO1kj/tAoDPqA3o95oNSUGsrIewidubhwvMMPlNp0Ng=";
+      "tend-0.1.0" = "sha256-csLr0MCCUuLSQC4EVTEDv6xUombjSpMS5rKU7sJFxgU=";
     };
   };
 

@@ -38,6 +38,12 @@ pub fn new_trace_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
 }
 
+/// Run `fut` with `trace_id` set, so its HTTP requests carry it (`X-Trace-Id`). `arrtui act`
+/// uses this to continue the trace the tend dispatcher passed in.
+pub async fn with_trace<F: Future>(trace_id: String, fut: F) -> F::Output {
+    TRACE_ID.scope(trace_id, fut).await
+}
+
 /// Run `fut` as one user action: a fresh trace ID, an `action` span, and the task-local set.
 pub fn spawn_action<F>(action: &'static str, fut: F)
 where
@@ -131,11 +137,17 @@ pub struct Telemetry {
 
 /// Filter comes from `ARRTUI_LOG` (EnvFilter syntax), default `info,arrtui=debug`.
 pub fn init() -> Result<Telemetry> {
+    init_with("arrtui")
+}
+
+/// `prefix` names the log file, so `arrtui act` runs from the tend dispatcher (`arrtui-act`)
+/// never interleave lines with an open TUI's.
+pub fn init_with(prefix: &str) -> Result<Telemetry> {
     let dir = log_dir().join("logs");
     std::fs::create_dir_all(&dir).wrap_err_with(|| format!("creating log dir {}", dir.display()))?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("arrtui")
+        .filename_prefix(prefix)
         .filename_suffix("jsonl")
         .max_log_files(14)
         .build(&dir)
@@ -184,6 +196,7 @@ pub fn topology() -> flowmap::Topology {
         .column("UI")
         .node("ui", "UI loop", &["arrtui::app", "arrtui::ui", "arrtui::gfx"])
         .node("actions", "actions", &["arrtui::telemetry"])
+        .node("act", "tend act", &["arrtui::act"])
         .node("main", "main", &["arrtui"])
         .column("Host")
         .node("systemd", "systemd", &["arrtui::systemd"])

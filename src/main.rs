@@ -1,5 +1,6 @@
 //! arrtui: terminal UI for the nixflix media stack (the *arr apps, SABnzbd, Jellyfin, Seerr).
 
+mod act;
 mod api;
 mod app;
 mod bench;
@@ -32,7 +33,8 @@ use crate::{
     telemetry::{new_trace_id, Telemetry},
 };
 
-const USAGE: &str = "usage: arrtui [--layout auto|small|large] [--graphics auto|kitty|halfblocks|off] [demo-graphics [--image PATH]] [bench-graphics [--iterations N] [--image PATH]]";
+const USAGE: &str = "usage: arrtui [--layout auto|small|large] [--graphics auto|kitty|halfblocks|off] [demo-graphics [--image PATH]] [bench-graphics [--iterations N] [--image PATH]]
+       arrtui act request|status film|series|anime|album|artist [--dry-run]   (task JSON on stdin; for tend)";
 
 struct Cli {
     layout: Option<config::LayoutMode>,
@@ -65,6 +67,21 @@ fn parse_cli() -> std::result::Result<Cli, String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // `arrtui act …` is headless: no terminal, its own log file, and one outcome on stdout.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("act") {
+        color_eyre::install()?;
+        let _tel = telemetry::init_with("arrtui-act")?;
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cfg = config::Config::load()?;
+        let clients = api::Clients::build(&cfg);
+        let r = act::main(&args[1..], &clients).await;
+        if let Err(e) = &r {
+            tracing::error!(error = ?e, "arrtui act exited with error");
+        }
+        return r;
+    }
     let cli = match parse_cli() {
         Ok(c) => c,
         Err(msg) => {

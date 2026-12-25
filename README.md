@@ -80,6 +80,19 @@ The Logs view has two modes. Grouped collapses messages by pattern (numbers, pat
 
 Config is read-only through the APIs because nixflix rewrites those settings on every rebuild. In the Config view, `e` opens the Nix module in `$VISUAL`/`$EDITOR` at the service's block, `d` shows `git diff` for the flake, `b` runs `nixos-rebuild build`, and `R` runs `sudo nixos-rebuild switch` once you confirm. Both rebuilds run in the real terminal (so sudo can prompt), and their output is also written to `~/.local/state/arrtui/logs/rebuild-<time>-<trace>.log`.
 
+## tend actions
+
+`arrtui act` is what the tend dispatcher runs for the film, series, anime, album and artist types. It reads the task as JSON on stdin and prints one tend outcome, with no TUI:
+
+```
+arrtui act request film|series|anime|album|artist [--dry-run]
+arrtui act status  film|series|anime|album|artist
+```
+
+`request` looks the description up (`Heat (1995)`: a year in parentheses picks between matches, and albums are `Title by Artist`) and adds it with the add form's defaults: the first quality profile, root folder and metadata profile, monitoring as the form's first option, and a search started. Something already in the library isn't added twice, and its status is reported instead. `--dry-run` stops before the add. The reply sets `tend_ref` (`radarr:42`, `sonarr-anime:7`, `lidarr-album:…`).
+
+`status` reads that ref back: `ready` once there's a file, `grabbed` with its progress while it's in the download queue, `wanted` otherwise, and `failed` when the item is gone. The dispatcher follows it every 15 minutes until it's ready. Logs go to `arrtui-act.<UTC date>.jsonl`, under the trace ID from `TEND_TRACE_ID`.
+
 ## Files
 
 - Settings: `~/.config/arrtui/config.toml`, every key optional. Defaults match `htpc`, and the keys are documented in `src/config.rs`. Example with the disk, layout and graphics defaults:
