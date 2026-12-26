@@ -131,13 +131,18 @@ async fn request(task: &Value, kind: Kind, dry_run: bool, c: &ArrClient) -> Resu
     let title = display_title(kind, item);
     if let Some(id) = j::i(item, "id").filter(|id| *id > 0) {
         tracing::info!(id, "already in the library: recorded, nothing added");
-        let mut o = status(&json!({ uda::REF: format!("{}:{id}", kind.ref_prefix()) }), kind, c).await?;
+        let mut with_ref = task.clone();
+        if let Some(obj) = with_ref.as_object_mut() {
+            obj.insert(uda::REF.into(), json!(format!("{}:{id}", kind.ref_prefix())));
+        }
+        let mut o = status(&with_ref, kind, c).await?;
         o.fields.insert(uda::REF.into(), format!("{}:{id}", kind.ref_prefix()));
         o.summary = format!("{} (was already in the library)", o.summary);
         return Ok(o);
     }
     if dry_run {
-        return Ok(Outcome::new(State::Requested, format!("dry run: would add {title} to {}", c.id)));
+        let o = Outcome::new(State::Requested, format!("dry run: would add {title} to {}", c.id));
+        return Ok(with_meta(o, task, meta(kind, item, None, task, c).await));
     }
     let id = match kind {
         Kind::Album => add_album(c, item).await?,
@@ -238,9 +243,94 @@ async fn status(task: &Value, kind: Kind, c: &ArrClient) -> Result<Outcome> {
         Err(e) => return Err(e.into()),
     };
     let title = display_title(kind, &item);
+    let found = meta(kind, &item, Some(id), task, c).await;
+    let o = progress(kind, id, &item, &title, c).await?;
+    Ok(with_meta(o, task, found))
+}
+
+/// What a tend entry can show about the thing: year, runtime, genres, overview, a series'
+/// episodes, an album's artist and tracks, a film's director. Statistics (episodes, tracks) and
+/// credits exist only for library items, so a lookup (`library_id` None) gives less.
+#[tracing::instrument(skip_all, fields(kind = ?kind, library_id))]
+async fn meta(kind: Kind, item: &Value, library_id: Option<i64>, task: &Value, c: &ArrClient) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = vec![];
+    let mut put = |k: &'static str, v: Option<String>| {
+        if let Some(v) = v.filter(|v| !v.is_empty() && v != "0") {
+            out.push((k, v));
+        }
+    };
+    let year = j::i(item, "year").filter(|y| *y > 0).or_else(|| release_year(item));
+    let genres = j::arr(item.get("genres").unwrap_or(&Value::Null)).iter().filter_map(Value::as_str).take(4).collect::<Vec<_>>().join(", ");
+    put(uda::GENRES, Some(genres));
+    put(uda::OVERVIEW, Some(one_line(&j::s(item, "overview"), 600)));
+    match kind {
+        Kind::Film => {
+            put(uda::RELEASED, year.map(|y| y.to_string()));
+            put(uda::RUNTIME, j::i(item, "runtime").map(|m| m.to_string()));
+        }
+        Kind::Series | Kind::Anime => {
+            put(uda::RELEASED, year.map(|y| y.to_string()));
+            put(uda::RUNTIME, j::i(item, "runtime").map(|m| m.to_string()));
+            // Specials (season 0) aren't counted: they're rarely watched in order.
+            let episodes: i64 = j::arr(item.get("seasons").unwrap_or(&Value::Null))
+                .iter()
+                .filter(|s| j::i(s, "seasonNumber").unwrap_or(0) > 0)
+                .filter_map(|s| s.get("statistics").and_then(|st| j::i(st, "totalEpisodeCount")))
+                .sum();
+            put(uda::EPISODES_TOTAL, Some(episodes.to_string()));
+        }
+        Kind::Album => {
+            put(uda::RELEASED, year.map(|y| y.to_string()));
+            put(uda::ARTIST, item.get("artist").map(|a| j::s(a, "artistName")));
+            let stats = item.get("statistics").unwrap_or(&Value::Null);
+            put(uda::TRACKS, j::i(stats, "totalTrackCount").or_else(|| j::i(stats, "trackCount")).map(|t| t.to_string()));
+        }
+        Kind::Artist => {}
+    }
+    let has = |k: &str| task.get(k).is_some_and(|v| !v.is_null() && v != "");
+    if kind == Kind::Film
+        && let Some(id) = library_id
+        && !has(uda::DIRECTOR)
+    {
+        match c.http.get::<Value>(&format!("{}/credit", c.prefix), &[("movieId", id.to_string())]).await {
+            Ok(credits) => {
+                let directors: Vec<String> = j::arr(&credits).iter().filter(|p| j::s(p, "job") == "Director").map(|p| j::s(p, "personName")).collect();
+                put(uda::DIRECTOR, Some(directors.join(", ")));
+            }
+            Err(e) => tracing::warn!(error = %e, "credits didn't load, so the director is left out"),
+        }
+    }
+    tracing::debug!(found = out.len(), "metadata read from the item");
+    out
+}
+
+/// Add the metadata the task doesn't have yet. What's there already stays, so a value edited
+/// in forgelink (`f`) isn't put back on the next status check.
+fn with_meta(mut o: Outcome, task: &Value, found: Vec<(&'static str, String)>) -> Outcome {
+    let has = |k: &str| task.get(k).is_some_and(|v| !v.is_null() && v != "");
+    let (keep, fill): (Vec<_>, Vec<_>) = found.into_iter().partition(|(k, _)| has(k));
+    tracing::info!(filled = fill.len(), kept = keep.len(), "metadata: filling what the task is missing, keeping what it has");
+    for (k, v) in fill {
+        o.fields.insert(k.into(), v);
+    }
+    o
+}
+
+/// Whitespace folded to single spaces and the text cut at `max` characters, for a string UDA
+/// written through `task modify`.
+fn one_line(s: &str, max: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &flat[..at]),
+        None => flat,
+    }
+}
+
+/// Where the thing is: imported, downloading, or waiting for a release.
+async fn progress(kind: Kind, id: i64, item: &Value, title: &str, c: &ArrClient) -> Result<Outcome> {
     let stats = item.get("statistics").cloned().unwrap_or(Value::Null);
     let (have, total) = match kind {
-        Kind::Film => (u64::from(j::b(&item, "hasFile").unwrap_or(false)), 1),
+        Kind::Film => (u64::from(j::b(item, "hasFile").unwrap_or(false)), 1),
         Kind::Album | Kind::Artist => (j::i(&stats, "trackFileCount").unwrap_or(0) as u64, j::i(&stats, "trackCount").or_else(|| j::i(&stats, "totalTrackCount")).unwrap_or(0) as u64),
         _ => (j::i(&stats, "episodeFileCount").unwrap_or(0) as u64, j::i(&stats, "episodeCount").unwrap_or(0) as u64),
     };
@@ -322,6 +412,12 @@ use tracing::Instrument as _;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overviews_fold_to_one_line_and_cut() {
+        assert_eq!(super::one_line("A  man\n\nwalks.", 600), "A man walks.");
+        assert_eq!(super::one_line("abcdef", 3), "abc…");
+    }
+
     #[test]
     fn years_come_off_the_end() {
         assert_eq!(super::split_year("Heat (1995)"), ("Heat".into(), Some(1995)));

@@ -775,7 +775,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3388,7 +3388,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 [[package]]
 name = "tend"
 version = "0.1.0"
-source = "git+https://github.com/KaheroH/tend?branch=root#a65607225e0110f7afddff09261204ff639bba33"
+source = "git+https://github.com/KaheroH/tend?branch=root#afa2010339abafce5be44b36299d5437895055c3"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -3408,7 +3408,7 @@ dependencies = [
  "parking_lot",
  "rustix 1.1.6",
  "signal-hook",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -91,6 +91,8 @@ arrtui act status  film|series|anime|album|artist
 
 `request` looks the description up (`Heat (1995)`: a year in parentheses picks between matches, and albums are `Title by Artist`) and adds it with the add form's defaults: the first quality profile, root folder and metadata profile, monitoring as the form's first option, and a search started. Something already in the library isn't added twice, and its status is reported instead. `--dry-run` stops before the add. The reply sets `tend_ref` (`radarr:42`, `sonarr-anime:7`, `lidarr-album:…`).
 
+Both also fill in what the task doesn't have yet: `released`, `genres` and `overview` for everything, `runtime` for films and series, a film's `director` (from `/credit`, library items only), a series' `episodes_total` (seasons 1 and up, library items only, since lookups have no statistics), and an album's `artist` and `tracks`. A value already on the task is kept, so one edited in forgelink isn't put back.
+
 `status` reads that ref back: `ready` once there's a file, `grabbed` with its progress while it's in the download queue, `wanted` otherwise, and `failed` when the item is gone. The dispatcher follows it every 15 minutes until it's ready. Logs go to `arrtui-act.<UTC date>.jsonl`, under the trace ID from `TEND_TRACE_ID`.
 
 ## Files
