@@ -1510,12 +1510,12 @@ impl App {
                 };
                 let delta = match key.code {
                     KeyCode::Left | KeyCode::Char('h') => -1,
-                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => 1,
+                    KeyCode::Right | KeyCode::Char('i') | KeyCode::Char(' ') => 1,
                     _ => 0,
                 };
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => f.field = step(f.field, nf, -1),
-                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => f.field = step(f.field, nf, 1),
+                    KeyCode::Up | KeyCode::Char('e') | KeyCode::BackTab => f.field = step(f.field, nf, -1),
+                    KeyCode::Down | KeyCode::Char('n') | KeyCode::Tab => f.field = step(f.field, nf, 1),
                     KeyCode::Enter if f.current() == Field::Submit && !f.submitting => {
                         self.modal = Some(Modal::Add(f));
                         self.submit_add();
@@ -1544,12 +1544,13 @@ impl App {
     }
 
     fn on_tab_key(&mut self, key: KeyEvent) {
-        let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
-        let up = matches!(key.code, KeyCode::Up | KeyCode::Char('k'));
+        // Classic Colemak: n down, e up, N/E scroll the detail (h and i are left and right).
+        let down = matches!(key.code, KeyCode::Down | KeyCode::Char('n'));
+        let up = matches!(key.code, KeyCode::Up | KeyCode::Char('e'));
         let mut d: isize = if down { 1 } else if up { -1 } else { 0 };
         let mut sd: i32 = match key.code {
-            KeyCode::PageDown | KeyCode::Char('J') => 5,
-            KeyCode::PageUp | KeyCode::Char('K') => -5,
+            KeyCode::PageDown | KeyCode::Char('N') => 5,
+            KeyCode::PageUp | KeyCode::Char('E') => -5,
             _ => 0,
         };
         if self.tab == Tab::Media {
@@ -1565,7 +1566,7 @@ impl App {
                     return;
                 }
             } else if d != 0 {
-                // Detail showing: j/k scroll it one line instead of moving the selection.
+                // Detail showing: n/e scroll it one line instead of moving the selection.
                 sd = d as i32;
                 d = 0;
             }
@@ -1623,14 +1624,15 @@ impl App {
             Tab::Media => {} // handled by on_media_key
             Tab::Config => {
                 let n = ServiceId::ALL.len();
-                if d != 0 || matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l')) {
+                if d != 0 || matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('i')) {
                     let delta = if d != 0 { d } else if matches!(key.code, KeyCode::Left | KeyCode::Char('h')) { -1 } else { 1 };
                     self.conf.idx = (self.conf.idx as isize + delta).rem_euclid(n as isize) as usize;
                     self.refresh_config(false);
                 }
                 scroll(&mut self.conf.scroll, sd);
                 match key.code {
-                    KeyCode::Char('e') => {
+                    // `o` opens the module, since e moves up.
+                    KeyCode::Char('o') => {
                         let file = self.cfg.module_path();
                         let line = std::fs::read_to_string(&file)
                             .ok()
@@ -1917,6 +1919,12 @@ impl App {
     }
 
     fn on_media_key(&mut self, key: KeyEvent, mut d: isize, mut sd: i32) {
+        // The levels read left to right, so i goes in (as Enter) and h comes back (as Esc).
+        let key = match key.code {
+            KeyCode::Char('i') => KeyEvent::new(KeyCode::Enter, key.modifiers),
+            KeyCode::Char('h') => KeyEvent::new(KeyCode::Esc, key.modifiers),
+            _ => key,
+        };
         let small = self.profile == Profile::Small;
         if self.detail && d != 0 {
             sd = d as i32;
@@ -1938,7 +1946,7 @@ impl App {
                     self.lib.adding = false;
                     tracing::debug!("left add mode");
                 }
-                KeyCode::Char('/') | KeyCode::Char('i') => self.input = Some(Input::SearchQuery),
+                KeyCode::Char('/') => self.input = Some(Input::SearchQuery),
                 KeyCode::Enter if small && !self.detail => self.detail = true,
                 KeyCode::Enter | KeyCode::Char('a') => self.open_add_form(),
                 _ => {}
@@ -2002,7 +2010,7 @@ impl App {
             Info(&'static str),
         }
         // Rows the action covers: the marked rows still visible, or the cursor row when nothing
-        // is marked. Enter, `i` (interactive search) and `g` (grab) always use the cursor row.
+        // is marked. Enter, `I` (interactive search) and `g` (grab) always use the cursor row.
         let idx = self.chosen_idx(i);
         if idx.is_empty() && matches!(key.code, KeyCode::Char('m' | 's' | 'x')) {
             tracing::debug!(marked = self.marks().len(), "action refused: every marked row is hidden by the filter");
@@ -2033,10 +2041,10 @@ impl App {
                         Some(Act::Monitor(MonitorTarget::Items(ids), on, label))
                     }
                     KeyCode::Char('s') => Some(Act::Search(SearchTarget::Items(ids), format!("{label} (everything missing)"))),
-                    KeyCode::Char('i') if svc == ServiceId::Radarr => {
+                    KeyCode::Char('I') if svc == ServiceId::Radarr => {
                         Some(Act::Releases(ReleaseTarget::Movie(item.id), item.title.clone()))
                     }
-                    KeyCode::Char('i') => Some(Act::Info("interactive search runs per season or episode (Sonarr) or album (Lidarr): Enter, then i")),
+                    KeyCode::Char('I') => Some(Act::Info("interactive search runs per season or episode (Sonarr) or album (Lidarr): Enter, then I")),
                     KeyCode::Char('x') if svc == ServiceId::Radarr => {
                         let files: Vec<(String, crate::model::FileInfo)> =
                             items.iter().filter_map(|x| x.file.clone().map(|f| (x.title.clone(), f))).collect();
@@ -2066,7 +2074,7 @@ impl App {
                         Some(Act::Monitor(MonitorTarget::Seasons { series_id: item.id, seasons: numbers, episode_ids }, on, label))
                     }
                     KeyCode::Char('s') => Some(Act::Search(SearchTarget::Seasons { series_id: item.id, seasons: numbers }, label)),
-                    KeyCode::Char('i') => Some(Act::Releases(
+                    KeyCode::Char('I') => Some(Act::Releases(
                         ReleaseTarget::Season { series_id: item.id, season: cur.number },
                         format!("{} season {}", item.title, cur.number),
                     )),
@@ -2091,7 +2099,7 @@ impl App {
                         Some(Act::Monitor(MonitorTarget::Episodes(ids), on, label))
                     }
                     KeyCode::Char('s') => Some(Act::Search(SearchTarget::Episodes(ids), label)),
-                    KeyCode::Char('i') => Some(Act::Releases(ReleaseTarget::Episode(cur.id), ep(&cur))),
+                    KeyCode::Char('I') => Some(Act::Releases(ReleaseTarget::Episode(cur.id), ep(&cur))),
                     KeyCode::Char('x') => {
                         let files: Vec<(String, crate::model::FileInfo)> =
                             chosen.iter().filter_map(|e| e.file.clone().map(|f| (ep(e), f))).collect();
@@ -2119,7 +2127,7 @@ impl App {
                         Some(Act::Monitor(MonitorTarget::Albums(ids), on, label))
                     }
                     KeyCode::Char('s') => Some(Act::Search(SearchTarget::Albums(ids), label)),
-                    KeyCode::Char('i') => Some(Act::Releases(ReleaseTarget::Album(cur.id), format!("{} – {}", item.title, cur.title))),
+                    KeyCode::Char('I') => Some(Act::Releases(ReleaseTarget::Album(cur.id), format!("{} – {}", item.title, cur.title))),
                     KeyCode::Char('x') => Some(Act::Info("files are deleted per track: Enter, then x")),
                     _ => None,
                 }
@@ -2132,8 +2140,8 @@ impl App {
                 let chosen: Vec<&Track> = idx.iter().filter_map(|&k| tracks.get(k)).collect();
                 match key.code {
                     KeyCode::Enter if small && !self.detail => Some(Act::Detail),
-                    KeyCode::Char('m') | KeyCode::Char('s') | KeyCode::Char('i') => {
-                        Some(Act::Info("Lidarr monitors and searches whole albums: Esc, then m / s / i on the album"))
+                    KeyCode::Char('m') | KeyCode::Char('s') | KeyCode::Char('I') => {
+                        Some(Act::Info("Lidarr monitors and searches whole albums: Esc, then m / s / I on the album"))
                     }
                     KeyCode::Char('x') => {
                         let files: Vec<(String, crate::model::FileInfo)> = chosen
@@ -2519,6 +2527,52 @@ fn depth_item(d: &Depth) -> Option<&LibItem> {
 mod tests {
     use super::*;
     use crate::model::FileInfo;
+
+    fn app() -> App {
+        // As main does (see there for why ring); a second install in the process is refused.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cfg = Arc::new(Config::default());
+        let clients = Arc::new(Clients::build(&cfg));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_layer, flow) = flowmap::layer(&crate::telemetry::topology());
+        let gfx = crate::gfx::Gfx::new(ratatui_image::picker::Picker::halfblocks(), crate::gfx::GfxMode::Text, None, vec![]);
+        App::new(cfg, clients, tx, StatusSink::default(), std::env::temp_dir(), gfx, flow)
+    }
+
+    fn press(app: &mut App, c: char) {
+        app.on_event(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+    }
+
+    /// Classic Colemak: n/e move, i/h go in and out of Media's levels, o edits in Config.
+    #[test]
+    fn keys_are_colemak() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let mut a = app();
+        assert_eq!(a.tab, Tab::Status);
+        press(&mut a, 'n');
+        press(&mut a, 'n');
+        assert_eq!(a.dash.table.selected(), Some(2));
+        press(&mut a, 'e');
+        assert_eq!(a.dash.table.selected(), Some(1));
+        for c in ['j', 'k'] {
+            press(&mut a, c);
+        }
+        assert_eq!(a.dash.table.selected(), Some(1), "j and k no longer move");
+
+        a.tab = Tab::Media;
+        a.marks_mut().insert(7);
+        press(&mut a, 'h');
+        assert!(a.marks().is_empty(), "h is Esc on Media: it clears the marks first");
+
+        a.tab = Tab::Config;
+        let before = a.conf.idx;
+        press(&mut a, 'i');
+        assert_ne!(a.conf.idx, before, "i steps to the next service");
+        press(&mut a, 'o');
+        assert!(matches!(a.external, Some(External::Edit { .. })), "o opens the module in the editor");
+    }
 
     fn file(id: i64, gib: f64) -> FileInfo {
         FileInfo { id, quality: "WEBDL-1080p".into(), size: gib * 1024f64.powi(3), path: format!("S01/e{id}.mkv") }

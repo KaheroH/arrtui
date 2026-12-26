@@ -30,6 +30,8 @@ Posters come from the service's `/api/v3/mediacover/…` (the bare `/MediaCover`
 
 ## Views
 
+Keys are classic Colemak: `n`/`e` move the selection, `N`/`E` scroll the detail, and `h`/`i` move left and right (a form's choices, Config's services, and out of and into Media's levels). The arrows, Tab, Enter and Esc work too.
+
 | # | View | Source |
 |---|---|---|
 | 1 | Status | `systemctl show`/`list-units`, each service's `/system/status` and `/health` (SABnzbd: `mode=warnings`), cgroup accounting, /proc, sysfs, and API counters |
@@ -53,18 +55,18 @@ Units and host are sampled every 5 s and API counters every 60 s. The last hour 
 
 ### Media
 
-Enter goes down a level and Esc comes back up: series › seasons › episodes in Sonarr, artist › albums › tracks in Lidarr. Radarr movies have no level below the list. On every level, `i` opens an interactive search for the selection, as a releases level of its own.
+Enter goes down a level and Esc comes back up: series › seasons › episodes in Sonarr, artist › albums › tracks in Lidarr. Radarr movies have no level below the list. `i` goes down a level too, and `h` comes back up. On every level, `I` opens an interactive search for the selection, as a releases level of its own.
 
 | Level | Lists | Keys and the request each one sends |
 |---|---|---|
-| Library | `/series`, `/movie`, `/artist` | `m` `PUT /series\|movie\|artist/editor {monitored}` · `s` `SeriesSearch` / `MoviesSearch` / `ArtistSearch` · Radarr: `i` releases, `x` `DELETE /moviefile/{id}` · `a` add · `/` filter |
-| Seasons | `/series/{id}` seasons, with `/episode` and `/episodefile` | `m` `PUT /series/{id}` with the season's flag, then `PUT /episode/monitor` for its episodes · `s` `SeasonSearch` · `i` `GET /release?seriesId&seasonNumber` |
-| Episodes | the season's episodes and their files | `m` `PUT /episode/monitor` · `s` `EpisodeSearch` · `i` `GET /release?episodeId` · `x` `DELETE /episodefile/{id}` |
-| Albums | `/album?artistId` | `m` `PUT /album/monitor` · `s` `AlbumSearch` · `i` `GET /release?albumId` |
+| Library | `/series`, `/movie`, `/artist` | `m` `PUT /series\|movie\|artist/editor {monitored}` · `s` `SeriesSearch` / `MoviesSearch` / `ArtistSearch` · Radarr: `I` releases, `x` `DELETE /moviefile/{id}` · `a` add · `/` filter |
+| Seasons | `/series/{id}` seasons, with `/episode` and `/episodefile` | `m` `PUT /series/{id}` with the season's flag, then `PUT /episode/monitor` for its episodes · `s` `SeasonSearch` · `I` `GET /release?seriesId&seasonNumber` |
+| Episodes | the season's episodes and their files | `m` `PUT /episode/monitor` · `s` `EpisodeSearch` · `I` `GET /release?episodeId` · `x` `DELETE /episodefile/{id}` |
+| Albums | `/album?artistId` | `m` `PUT /album/monitor` · `s` `AlbumSearch` · `I` `GET /release?albumId` |
 | Tracks | `/track?albumId` with `/trackfile` | `x` `DELETE /trackfile/{id}` (Lidarr monitors and searches by album) |
 | Releases | `GET /release` (the service queries every indexer; up to 120 s) | `g` `POST /release {guid, indexerId}` · `r` query again |
 
-Space marks the cursor row and moves down, `v` marks from the last Space to the cursor, and `V` marks every visible row (or clears them when all are marked). With rows marked, `m`, `s` and `x` act on every visible marked row: `m` monitors them all if any is unmonitored, otherwise unmonitors them all. Enter, `i` and `g` always use the cursor row. Marks are kept per level by id, so they survive reloads, and a filter that hides marked rows shows `N marked (M hidden)` in the breadcrumb. Hidden rows are left out of actions. While marks exist, the detail pane starts with the selection's totals (count, monitored, files, size). Esc clears the marks before it leaves the level. Requests with several ids go out as one request where the API takes a list (`*/editor`, `/episode/monitor`, `/album/monitor`, `MoviesSearch`, `EpisodeSearch`, `AlbumSearch`, `DELETE /episodefile|moviefile|trackfile/bulk`). `SeriesSearch`, `ArtistSearch` and `SeasonSearch` take one id, so those go out as one command per row, and the confirm says how many.
+Space marks the cursor row and moves down, `v` marks from the last Space to the cursor, and `V` marks every visible row (or clears them when all are marked). With rows marked, `m`, `s` and `x` act on every visible marked row: `m` monitors them all if any is unmonitored, otherwise unmonitors them all. Enter, `I` and `g` always use the cursor row. Marks are kept per level by id, so they survive reloads, and a filter that hides marked rows shows `N marked (M hidden)` in the breadcrumb. Hidden rows are left out of actions. While marks exist, the detail pane starts with the selection's totals (count, monitored, files, size). Esc clears the marks before it leaves the level. Requests with several ids go out as one request where the API takes a list (`*/editor`, `/episode/monitor`, `/album/monitor`, `MoviesSearch`, `EpisodeSearch`, `AlbumSearch`, `DELETE /episodefile|moviefile|trackfile/bulk`). `SeriesSearch`, `ArtistSearch` and `SeasonSearch` take one id, so those go out as one command per row, and the confirm says how many.
 
 In the Small layout, `o` opens the detail pane on any level, because Enter drills down where there is a level below.
 
@@ -78,7 +80,7 @@ Under the list (Large layout) a strip shows the shown service's `/queue`. Its he
 
 The Logs view has two modes. Grouped collapses messages by pattern (numbers, paths, GUIDs and quoted strings become tokens) and shows a count, first and last seen, and units. Raw shows every record, newest first. A record's level comes from the app's own line prefix where it has one, and otherwise from journald's `PRIORITY`. The detail pane says which source was used.
 
-Config is read-only through the APIs because nixflix rewrites those settings on every rebuild. In the Config view, `e` opens the Nix module in `$VISUAL`/`$EDITOR` at the service's block, `d` shows `git diff` for the flake, `b` runs `nixos-rebuild build`, and `R` runs `sudo nixos-rebuild switch` once you confirm. Both rebuilds run in the real terminal (so sudo can prompt), and their output is also written to `~/.local/state/arrtui/logs/rebuild-<time>-<trace>.log`.
+Config is read-only through the APIs because nixflix rewrites those settings on every rebuild. In the Config view, `o` opens the Nix module in `$VISUAL`/`$EDITOR` at the service's block, `d` shows `git diff` for the flake, `b` runs `nixos-rebuild build`, and `R` runs `sudo nixos-rebuild switch` once you confirm. Both rebuilds run in the real terminal (so sudo can prompt), and their output is also written to `~/.local/state/arrtui/logs/rebuild-<time>-<trace>.log`.
 
 ## tend actions
 

@@ -290,15 +290,15 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 fn hints(app: &App, tab: Tab) -> String {
     let small = app.profile == Profile::Small;
     match (tab, small) {
-        (Tab::Status, false) => "j/k select  J/K scroll  h host  Enter config  l logs  r refresh".into(),
+        (Tab::Status, false) => "n/e select  N/E scroll  h host  Enter config  l logs  r refresh".into(),
         (Tab::Status, true) => "Enter open  h host  c config  l logs".into(),
         (Tab::Media, _) => media_hints(app),
-        (Tab::Activity, false) => "j/k select  h history  p/P pause/resume SAB  J/K scroll".into(),
+        (Tab::Activity, false) => "n/e select  h history  p/P pause/resume SAB  N/E scroll".into(),
         (Tab::Activity, true) => "Enter open  h history  p/P pause/resume".into(),
         (Tab::Logs, false) => "g group/raw  s service  v level  / text  o sort  f follow  c clear".into(),
         (Tab::Logs, true) => "Enter open  g group  s svc  v level  / text".into(),
-        (Tab::Config, false) => "j/k service  e edit  d diff  b build  R switch  S jf scan  J/K scroll".into(),
-        (Tab::Config, true) => "Enter open  e edit  d diff  b build  R switch".into(),
+        (Tab::Config, false) => "n/e or h/i service  o edit  d diff  b build  R switch  S jf scan  N/E scroll".into(),
+        (Tab::Config, true) => "Enter open  o edit  d diff  b build  R switch".into(),
     }
 }
 
@@ -306,20 +306,20 @@ fn media_hints(app: &App) -> String {
     let small = app.profile == Profile::Small;
     let leaf = if small { "o detail  " } else { "" };
     if app.lib.adding && app.lib.stack.is_empty() {
-        return if small { "/ query  Enter open, Enter again add  Esc back".into() } else { "/ query  j/k select  Enter add  Esc back".into() };
+        return if small { "/ query  Enter open, Enter again add  Esc back".into() } else { "/ query  n/e select  Enter add  Esc back".into() };
     }
     let marks = if matches!(app.lib.stack.last(), Some(Depth::Releases { .. })) { "" } else { "Space mark  v range  V all  " };
     let h: String = match app.lib.stack.last() {
         None => match app.lib_service() {
-            ServiceId::Radarr => format!("{leaf}a add  m monitor  s search  i releases  x delete file  t service  / filter"),
-            ServiceId::Lidarr => format!("Enter albums  {leaf}a add  m monitor  s search  t service  / filter"),
-            _ => format!("Enter seasons  {leaf}a add  m monitor  s search  t service  / filter"),
+            ServiceId::Radarr => format!("{leaf}a add  m monitor  s search  I releases  x delete file  t service  / filter"),
+            ServiceId::Lidarr => format!("Enter/i albums  {leaf}a add  m monitor  s search  t service  / filter"),
+            _ => format!("Enter/i seasons  {leaf}a add  m monitor  s search  t service  / filter"),
         },
-        Some(Depth::Seasons { .. }) => format!("Enter episodes  {leaf}m monitor  s search  i releases  Esc back"),
-        Some(Depth::Episodes { .. }) => format!("{leaf}m monitor  s search  i releases  x delete file  Esc back"),
-        Some(Depth::Albums { .. }) => format!("Enter tracks  {leaf}m monitor  s search  i releases  Esc back"),
-        Some(Depth::Tracks { .. }) => format!("{leaf}x delete file  Esc back"),
-        Some(Depth::Releases { .. }) => format!("{leaf}g grab  r query again  Esc back"),
+        Some(Depth::Seasons { .. }) => format!("Enter/i episodes  {leaf}m monitor  s search  I releases  Esc/h back"),
+        Some(Depth::Episodes { .. }) => format!("{leaf}m monitor  s search  I releases  x delete file  Esc/h back"),
+        Some(Depth::Albums { .. }) => format!("Enter/i tracks  {leaf}m monitor  s search  I releases  Esc/h back"),
+        Some(Depth::Tracks { .. }) => format!("{leaf}x delete file  Esc/h back"),
+        Some(Depth::Releases { .. }) => format!("{leaf}g grab  r query again  Esc/h back"),
     };
     if small && app.lib.show_queue {
         return "w back to the list".into();
@@ -442,8 +442,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let small = app.profile == Profile::Small;
     let line1 = match mode {
         Some(m) => Line::from(m.yellow()),
-        None if small && app.detail && app.tab != Tab::Media => Line::from("Esc back  j/k scroll  ? help".dark_gray()),
-        None if small && app.detail => Line::from(format!("Esc back  j/k scroll  {}", media_hints(app)).dark_gray()),
+        None if small && app.detail && app.tab != Tab::Media => Line::from("Esc back  n/e scroll  ? help".dark_gray()),
+        None if small && app.detail => Line::from(format!("Esc back  n/e scroll  {}", media_hints(app)).dark_gray()),
         None => Line::from(format!("? help  T flow  q quit  {}", hints(app, app.tab)).dark_gray()),
     };
     f.render_widget(Paragraph::new(line1), l1);
@@ -1039,7 +1039,7 @@ fn draw_add_form(f: &mut Frame, form: &AddForm) {
             Err(e) => Line::from(e.clone()).red(),
         });
     }
-    lines.push(Line::from("j/k field  h/l change  Enter next/submit  Esc close".dark_gray()));
+    lines.push(Line::from("n/e field  h/i change  Enter next/submit  Esc close".dark_gray()));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block("Add")), area);
 }
 
@@ -1815,7 +1815,7 @@ fn draw_help(f: &mut Frame, app: &App, gfx: &Gfx) {
     f.render_widget(Clear, area);
     let mut lines: Vec<Line> = vec![
         Line::from("Global".bold()),
-        Line::from("  1-5 views  Tab/] next  Shift-Tab/[ prev  r refresh  L layout  T flow  ? help  q quit"),
+        Line::from("  1-5 views  Tab/] next  Shift-Tab/[ prev  n/e select  N/E scroll  r refresh  L layout  T flow  ? help  q quit"),
         Line::from("  T flow    arrtui's own topology, logs and traces; arrows/h n e i select, Enter trace, Esc/q/T close"),
         Line::from(format!(
             "  layout: {:?}{} (auto: small below {} columns)",
@@ -1829,13 +1829,13 @@ fn draw_help(f: &mut Frame, app: &App, gfx: &Gfx) {
         lines.push(Line::from(format!("{} {}", Tab::ALL.iter().position(|x| *x == t).unwrap_or(0) + 1, t.title()).bold()));
         if t == Tab::Media {
             for l in [
-                "  library   Enter drill down  a add  m monitor  s search  i releases (Radarr)  x delete file (Radarr)  t service  / filter",
-                "  seasons   Enter episodes  m monitor season + its episodes  s season search  i season releases",
-                "  episodes  m monitor  s search  i releases  x delete file",
-                "  albums    Enter tracks  m monitor  s search  i releases      tracks  x delete file",
-                "  releases  g grab (confirm)  r query again      Esc goes up one level",
+                "  library   Enter/i drill down  a add  m monitor  s search  I releases (Radarr)  x delete file (Radarr)  t service  / filter",
+                "  seasons   Enter/i episodes  m monitor season + its episodes  s season search  I season releases",
+                "  episodes  m monitor  s search  I releases  x delete file",
+                "  albums    Enter/i tracks  m monitor  s search  I releases      tracks  x delete file",
+                "  releases  g grab (confirm)  r query again      Esc/h goes up one level",
                 "  marks     Space mark + down  v mark from last Space to cursor  V all/none  Esc clears marks first",
-                "            m s x then act on every visible marked row; Enter, i and g use the cursor row",
+                "            m s x then act on every visible marked row; Enter, I and g use the cursor row",
             ] {
                 lines.push(Line::from(l));
             }

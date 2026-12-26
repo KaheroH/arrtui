@@ -195,7 +195,7 @@ pub async fn run(terminal: &mut DefaultTerminal, gfx: Gfx, image: Option<PathBuf
         match events.next().await {
             Some(Ok(Event::Key(k))) if k.kind == KeyEventKind::Press => match k.code {
                 KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => page = (page + 1) % 3,
+                KeyCode::Tab | KeyCode::Right | KeyCode::Char('i') => page = (page + 1) % 3,
                 KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => page = (page + 2) % 3,
                 _ => {}
             },
