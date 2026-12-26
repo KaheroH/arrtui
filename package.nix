@@ -1,4 +1,4 @@
-{ lib, rustPlatform, makeWrapper, systemd, git }:
+{ lib, rustPlatform, makeWrapper, systemd, git, cacert }:
 
 rustPlatform.buildRustPackage {
   pname = "arrtui";
@@ -20,6 +20,9 @@ rustPlatform.buildRustPackage {
   };
 
   nativeBuildInputs = [ makeWrapper ];
+  # The key tests build the real API clients, and rustls wants CA certificates to do that; the
+  # sandbox has none. cacert's setup hook sets SSL_CERT_FILE. Nothing is fetched.
+  nativeCheckInputs = [ cacert ];
   # journalctl/systemctl and git are called at runtime; nixos-rebuild, sudo and $EDITOR come
   # from the host so they match the running system.
   postInstall = ''
