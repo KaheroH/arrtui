@@ -2465,7 +2465,7 @@ impl App {
             })
             .collect();
         match lg.sort {
-            GroupSort::LastSeen => v.sort_by(|a, b| b.last.cmp(&a.last)),
+            GroupSort::LastSeen => v.sort_by_key(|g| std::cmp::Reverse(g.last)),
             GroupSort::Count => v.sort_by(|a, b| b.count.cmp(&a.count).then(b.last.cmp(&a.last))),
         }
         v

@@ -65,6 +65,17 @@ impl Kind {
         }
     }
 
+    /// What a request monitors. A series or anime starts with its first season only, so only
+    /// that is fetched. Later seasons are monitored by hand (`m` in arrtui) when wanted.
+    fn monitor(self) -> &'static str {
+        let m = match self {
+            Kind::Series | Kind::Anime => "firstSeason",
+            _ => self.add_target().monitor_options()[0],
+        };
+        debug_assert!(self.add_target().monitor_options().contains(&m));
+        m
+    }
+
     fn add_target(self) -> AddTarget {
         match self {
             Kind::Film => AddTarget::Movie,
@@ -96,6 +107,7 @@ pub async fn run(cmd: &str, kind: Kind, dry_run: bool, clients: &Clients) -> Out
     };
     let r = match cmd {
         "request" => request(&task, kind, dry_run, client).await,
+        "lookup" => lookup(&task, kind, client).await,
         _ => status(&task, kind, client).await,
     };
     r.unwrap_or_else(|e| {
@@ -104,31 +116,15 @@ pub async fn run(cmd: &str, kind: Kind, dry_run: bool, clients: &Clients) -> Out
     })
 }
 
-#[tracing::instrument(skip_all, fields(kind = ?kind, dry_run, term = tracing::field::Empty), err(Display))]
+#[tracing::instrument(skip_all, fields(kind = ?kind, dry_run), err(Display))]
 async fn request(task: &Value, kind: Kind, dry_run: bool, c: &ArrClient) -> Result<Outcome> {
     if !tend_ref(task).is_empty() {
         tracing::info!(tend_ref = tend_ref(task), "task already has a tend_ref: reporting its status instead of adding again");
         return status(task, kind, c).await;
     }
-    let (term, year) = split_year(task["description"].as_str().unwrap_or_default());
-    tracing::Span::current().record("term", term.as_str());
-    let path = match kind {
-        Kind::Album => "/album/lookup",
-        Kind::Artist => "/artist/lookup",
-        Kind::Film => "/movie/lookup",
-        _ => "/series/lookup",
-    };
-    let results: Value = c.http.get(&format!("{}{path}", c.prefix), &[("term", term.clone())]).await?;
-    let list = j::arr(&results);
-    let pick = list
-        .iter()
-        .find(|r| year.is_some_and(|y| j::i(r, "year") == Some(y) || release_year(r) == Some(y)))
-        .or_else(|| list.first());
-    tracing::info!(results = list.len(), ?year, picked = pick.is_some(), "lookup done: first result with the given year, else the first result");
-    let Some(item) = pick else {
-        bail!("{}: no lookup result for {term:?}", c.id);
-    };
-    let title = display_title(kind, item);
+    let item = find(task, kind, c).await?;
+    let title = display_title(kind, &item);
+    let item = &item;
     if let Some(id) = j::i(item, "id").filter(|id| *id > 0) {
         tracing::info!(id, "already in the library: recorded, nothing added");
         let mut with_ref = task.clone();
@@ -155,11 +151,11 @@ async fn request(task: &Value, kind: Kind, dry_run: bool, c: &ArrClient) -> Resu
                 profile_id: profile.id,
                 metadata_profile_id: opts.metadata_profiles.first().map(|p| p.id),
                 root_folder: root.clone(),
-                monitor: target.monitor_options()[0],
+                monitor: kind.monitor(),
                 new_items: target.new_item_options().first().copied(),
                 search: true,
             };
-            tracing::info!(profile = %profile.name, %root, monitor = choice.monitor, "adding with the add form's defaults: first profile, first root folder, first monitor option, search on");
+            tracing::info!(profile = %profile.name, %root, monitor = choice.monitor, "adding with the add form's defaults (first profile, first root folder, search on) and the monitor option for the kind: a series' first season only, else the form's first option");
             let lookup = crate::model::LookupItem {
                 title: title.clone(),
                 year: j::i(item, "year"),
@@ -178,6 +174,49 @@ async fn request(task: &Value, kind: Kind, dry_run: bool, c: &ArrClient) -> Resu
         }
     };
     Ok(Outcome::new(State::Requested, format!("{}: added {title}, searching", c.id)).field(uda::REF, format!("{}:{id}", kind.ref_prefix())))
+}
+
+/// The item the task's description names: the first lookup result with the year given in
+/// parentheses (`Heat (1995)`), else the first result.
+#[tracing::instrument(skip_all, fields(kind = ?kind, term = tracing::field::Empty), err(Display))]
+async fn find(task: &Value, kind: Kind, c: &ArrClient) -> Result<Value> {
+    let (term, year) = split_year(task["description"].as_str().unwrap_or_default());
+    tracing::Span::current().record("term", term.as_str());
+    let path = match kind {
+        Kind::Album => "/album/lookup",
+        Kind::Artist => "/artist/lookup",
+        Kind::Film => "/movie/lookup",
+        _ => "/series/lookup",
+    };
+    let results: Value = c.http.get(&format!("{}{path}", c.prefix), &[("term", term.clone())]).await?;
+    let list = j::arr(&results);
+    let pick = list
+        .iter()
+        .find(|r| year.is_some_and(|y| j::i(r, "year") == Some(y) || release_year(r) == Some(y)))
+        .or_else(|| list.first());
+    tracing::info!(results = list.len(), ?year, picked = pick.is_some(), "lookup done: first result with the given year, else the first result");
+    pick.cloned().ok_or_else(|| eyre!("{}: no lookup result for {term:?}", c.id))
+}
+
+/// `lookup`: what `request` would find, as metadata only. Nothing is added or searched for,
+/// whatever the item: it's for something watched or heard elsewhere and logged ad hoc. An item
+/// already in the library gets its `tend_ref`, and the details only library items have.
+#[tracing::instrument(skip_all, fields(kind = ?kind), err(Display))]
+async fn lookup(task: &Value, kind: Kind, c: &ArrClient) -> Result<Outcome> {
+    let item = find(task, kind, c).await?;
+    let title = display_title(kind, &item);
+    let id = j::i(&item, "id").filter(|id| *id > 0);
+    tracing::info!(in_library = id.is_some(), %title, "lookup only: fields from the result, nothing added");
+    let summary = match id {
+        Some(_) => format!("{}: found {title} in the library, nothing added", c.id),
+        None => format!("{}: looked up {title}, nothing added", c.id),
+    };
+    let mut o = Outcome::new(State::Ready, summary);
+    if let Some(id) = id {
+        o = o.field(uda::REF, format!("{}:{id}", kind.ref_prefix()));
+    }
+    let found = meta(kind, &item, id, task, c).await;
+    Ok(with_meta(o, task, found))
 }
 
 /// Lidarr adds an album with its artist nested: the artist unmonitored except for this album.
@@ -385,8 +424,8 @@ fn display_title(kind: Kind, r: &Value) -> String {
 /// Entry point for `arrtui act …`, after telemetry and TLS are set up.
 pub async fn main(args: &[String], clients: &Clients) -> Result<()> {
     let (cmd, kind) = match (args.first().map(String::as_str), args.get(1).and_then(|k| Kind::parse(k))) {
-        (Some(c @ ("request" | "status")), Some(k)) => (c.to_string(), k),
-        _ => bail!("usage: arrtui act request|status film|series|anime|album|artist [--dry-run]"),
+        (Some(c @ ("request" | "status" | "lookup")), Some(k)) => (c.to_string(), k),
+        _ => bail!("usage: arrtui act request|status|lookup film|series|anime|album|artist [--dry-run]"),
     };
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let trace_id = tend::protocol::trace_from_env();
@@ -412,6 +451,15 @@ use tracing::Instrument as _;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_series_is_requested_with_its_first_season_only() {
+        use super::Kind;
+        assert_eq!(Kind::Series.monitor(), "firstSeason");
+        assert_eq!(Kind::Anime.monitor(), "firstSeason");
+        assert_eq!(Kind::Film.monitor(), "movieOnly");
+        assert_eq!(Kind::Artist.monitor(), "all");
+    }
+
     #[test]
     fn overviews_fold_to_one_line_and_cut() {
         assert_eq!(super::one_line("A  man\n\nwalks.", 600), "A man walks.");
