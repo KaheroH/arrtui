@@ -12,7 +12,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     DefaultTerminal, Frame,
 };
 
@@ -74,14 +74,14 @@ struct Sample {
 }
 
 fn column(f: &mut Frame, area: Rect, g: &mut Gfx, s: &Sample, title: &str) {
-    let b = Block::new().borders(Borders::ALL).title(Span::styled(format!(" {title} "), Style::new().bold()));
+    let b = palette::tui::chrome::block(palette::tui::chrome::title(title), false);
     let inner = b.inner(area);
     f.render_widget(b, area);
     if g.mode == GfxMode::Kitty && !g.kitty_reported {
         f.render_widget(
             Paragraph::new("This terminal did not answer the kitty graphics query, so nothing is drawn here (placeholders would show as boxes).")
                 .wrap(Wrap { trim: false })
-                .dark_gray(),
+                .fg(palette::tui::muted()),
             inner,
         );
         return;
@@ -107,12 +107,12 @@ fn column(f: &mut Frame, area: Rect, g: &mut Gfx, s: &Sample, title: &str) {
         Some(img) if g.images() => {
             g.picture(f, prect, &s.poster_src, img);
         }
-        Some(_) => f.render_widget(Paragraph::new("(text mode: no image)\nposter file:\n".to_string() + &s.poster_src).wrap(Wrap { trim: false }).dark_gray(), rows[0]),
-        None => f.render_widget(Paragraph::new(s.poster_src.clone()).wrap(Wrap { trim: false }).dark_gray(), rows[0]),
+        Some(_) => f.render_widget(Paragraph::new("(text mode: no image)\nposter file:\n".to_string() + &s.poster_src).wrap(Wrap { trim: false }).fg(palette::tui::muted()), rows[0]),
+        None => f.render_widget(Paragraph::new(s.poster_src.clone()).wrap(Wrap { trim: false }).fg(palette::tui::muted()), rows[0]),
     }
 
     // Chart
-    f.render_widget(Paragraph::new("records/min (blue) and WRN+ (amber), 60 points".dark_gray()), rows[2]);
+    f.render_widget(Paragraph::new("records/min (blue) and WRN+ (amber), 60 points".fg(palette::tui::muted())), rows[2]);
     if !g.spec(f, rows[3], &Spec::Chart(&[(&s.all, gfx::info()), (&s.warn, gfx::warn())])) {
         let w = rows[3].width as usize;
         f.render_widget(
@@ -145,7 +145,7 @@ fn column(f: &mut Frame, area: Rect, g: &mut Gfx, s: &Sample, title: &str) {
         if x + 2 + lw > rows[7].right() {
             break;
         }
-        f.render_widget(Paragraph::new(label).dark_gray(), Rect { x: x + 2, width: lw, ..rows[7] });
+        f.render_widget(Paragraph::new(label).fg(palette::tui::muted()), Rect { x: x + 2, width: lw, ..rows[7] });
         x += 2 + lw;
     }
 

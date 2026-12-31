@@ -13,11 +13,12 @@
 
 use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Modifier, Style, Stylize},
+    style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
     Frame,
 };
+use palette::tui::{self as p, chrome};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -34,10 +35,10 @@ const SIDE_BY_SIDE: u16 = 140;
 
 fn level_style(l: Level) -> Style {
     match l {
-        Level::Trace | Level::Debug => Style::new().dark_gray(),
+        Level::Trace | Level::Debug => Style::new().fg(p::muted()),
         Level::Info => Style::new(),
-        Level::Warn => Style::new().yellow(),
-        Level::Error | Level::Fatal => Style::new().red().bold(),
+        Level::Warn => Style::new().fg(p::warn()),
+        Level::Error | Level::Fatal => Style::new().fg(p::error()).bold(),
     }
 }
 
@@ -55,7 +56,12 @@ fn state_style(s: &str) -> Style {
 }
 
 fn block(title: impl Into<String>) -> Block<'static> {
-    Block::new().borders(Borders::ALL).title(Span::styled(format!(" {} ", title.into()), Style::new().bold()))
+    chrome::block(chrome::title(title.into()), false)
+}
+
+/// A pane that takes the cursor's keys: `accent` border.
+fn focused_block(title: impl Into<String>) -> Block<'static> {
+    chrome::block(chrome::title(title.into()), true)
 }
 
 fn trunc(s: &str, w: usize) -> String {
@@ -80,7 +86,7 @@ pub fn section_lines(sections: &[Section], width: u16) -> Vec<Line<'static>> {
     for s in sections {
         out.push(Line::from(Span::styled(s.title.clone(), Style::new().bold().underlined())));
         if s.rows.is_empty() {
-            out.push(Line::from(Span::styled("  (none)", Style::new().dark_gray())));
+            out.push(Line::from(Span::styled("  (none)", Style::new().fg(p::muted()))));
             out.push(Line::default());
             continue;
         }
@@ -103,14 +109,14 @@ pub fn section_lines(sections: &[Section], width: u16) -> Vec<Line<'static>> {
                     .map(|(i, h)| format!("{:w$}", h, w = widths[i]))
                     .collect::<Vec<_>>()
                     .join("  ");
-                out.push(Line::from(Span::styled(format!("  {h}"), Style::new().dark_gray())));
+                out.push(Line::from(Span::styled(format!("  {h}"), Style::new().fg(p::muted()))));
             }
             for r in &s.rows {
                 let mut spans = vec![Span::raw("  ")];
                 for (i, c) in r.iter().enumerate().take(n) {
                     let last = i + 1 == n;
                     let txt = if last { c.clone() } else { format!("{:w$}  ", c, w = widths[i]) };
-                    let style = if i == 0 && is_kv { Style::new().cyan() } else { Style::new() };
+                    let style = if i == 0 && is_kv { Style::new().fg(p::info()) } else { Style::new() };
                     spans.push(Span::styled(txt, style));
                 }
                 out.push(Line::from(spans));
@@ -124,7 +130,7 @@ pub fn section_lines(sections: &[Section], width: u16) -> Vec<Line<'static>> {
                     let prefix = if i == 0 { "• " } else { "  " };
                     out.push(Line::from(vec![
                         Span::raw(prefix),
-                        Span::styled(format!("{}: ", s.header[i]), Style::new().dark_gray()),
+                        Span::styled(format!("{}: ", s.header[i]), Style::new().fg(p::muted())),
                         Span::raw(c.clone()),
                     ]));
                 }
@@ -141,7 +147,7 @@ fn detail(f: &mut Frame, area: Rect, title: &str, lines: Vec<Line<'static>>, scr
 }
 
 fn hl() -> Style {
-    Style::new().add_modifier(Modifier::REVERSED)
+    chrome::selected(true)
 }
 
 /// Which panes a tab draws this frame.
@@ -182,11 +188,11 @@ fn column_cells(inner: Rect, widths: &[Constraint], col: usize, offset: usize, r
 
 fn table<'a>(rows: Vec<Row<'a>>, widths: &[Constraint], header: Vec<&'a str>, title: String) -> Table<'a> {
     Table::new(rows, widths.to_vec())
-        .header(Row::new(header).style(Style::new().dark_gray()))
+        .header(Row::new(header).style(Style::new().fg(p::muted())))
         .row_highlight_style(hl())
         .flex(Flex::Start)
         .column_spacing(1)
-        .block(block(title))
+        .block(focused_block(title))
 }
 
 /// A chart strip: image chart in graphics mode, `▁▂▃` sparkline in text mode.
@@ -207,13 +213,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.resolve_profile(f.area().width);
     let mut gfx = std::mem::take(&mut app.gfx);
     gfx.begin_frame();
-    let [head, body, foot] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(2)]).areas(f.area());
-
     if app.flow_open {
         // Full screen: flowmap draws its own header and key footer.
         app.flow.render(f, f.area());
     } else {
+        let [head, body, foot] = chrome::frame(f, f.area());
         draw_breadcrumb(f, head, app);
         match app.tab {
             Tab::Status => draw_dashboard(f, body, app, &mut gfx),
@@ -230,12 +234,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Some(Modal::Confirm { text, .. }) => {
             let mut lines: Vec<Line> = text.lines().map(|l| Line::from(l.to_string())).collect();
             lines.push(Line::default());
-            lines.push(Line::from("y / Enter: yes    n / Esc: no".dark_gray()));
+            lines.push(Line::from("y / Enter: yes    n / Esc: no".fg(p::muted())));
             let w = 76u16;
             let wrapped: u16 = lines.iter().map(|l| (l.width() as u16).div_ceil(w - 2).max(1)).sum();
             let area = centered(f.area(), w, wrapped + 2);
             f.render_widget(Clear, area);
-            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block("Confirm")), area);
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(focused_block("Confirm")), area);
         }
         Some(Modal::Add(form)) => draw_add_form(f, form),
         None => {}
@@ -243,22 +247,22 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.gfx = gfx;
 }
 
-/// `Media › Sonarr › Andor › Season 1` on the left, view numbers on the right.
+/// ` arrtui │ Media › Sonarr › Andor › Season 1 │ 1 2 3 4 5`: the breadcrumb, then the view
+/// numbers with the current one marked.
 fn draw_breadcrumb(f: &mut Frame, area: Rect, app: &App) {
     let idx = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
-    let right: Vec<Span> = (0..Tab::ALL.len())
+    let views: Vec<Span> = (0..Tab::ALL.len())
         .map(|i| {
-            let s = format!(" {} ", i + 1);
-            if i == idx { Span::styled(s, hl().bold()) } else { Span::styled(s, Style::new().dark_gray()) }
+            let s = format!("{} ", i + 1);
+            if i == idx { Span::styled(s, Style::new().fg(p::accent()).bold()) } else { Span::styled(s, Style::new().fg(p::subtle())) }
         })
         .collect();
-    let rw = (Tab::ALL.len() * 3) as u16;
-    let [left_area, right_area] = Layout::horizontal([Constraint::Min(1), Constraint::Length(rw)]).areas(area);
-    f.render_widget(Paragraph::new(Line::from(right)), right_area);
+    // " arrtui" + two separators + the view numbers.
+    let fixed = 7 + 6 + Tab::ALL.len() * 2;
 
     let crumbs = app.breadcrumb();
     let sep = " › ";
-    let avail = left_area.width.saturating_sub(2) as usize;
+    let avail = (area.width as usize).saturating_sub(fixed);
     // Drop crumbs after the view name from the left until the rest fits.
     let mut skip = 1;
     while skip < crumbs.len() {
@@ -268,17 +272,17 @@ fn draw_breadcrumb(f: &mut Frame, area: Rect, app: &App) {
         }
         skip += 1;
     }
-    let mut spans = vec![Span::raw(" "), Span::styled(crumbs[0].clone(), Style::new().cyan().bold())];
+    let mut spans = vec![Span::styled(crumbs[0].clone(), Style::new().fg(p::info()).bold())];
     if skip > 1 {
-        spans.push(Span::styled(format!("{sep}…"), Style::new().dark_gray()));
+        spans.push(Span::styled(format!("{sep}…"), Style::new().fg(p::muted())));
     }
     let n = crumbs.len();
     for (i, c) in crumbs.iter().enumerate().skip(skip) {
-        spans.push(Span::styled(sep, Style::new().dark_gray()));
+        spans.push(Span::styled(sep, Style::new().fg(p::muted())));
         let st = if i + 1 == n { Style::new().bold() } else { Style::new() };
         spans.push(Span::styled(trunc(c, avail.saturating_sub(crumbs[0].width() + 4)), st));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), left_area);
+    f.render_widget(chrome::bar(chrome::header("arrtui", [Line::from(spans), Line::from(views)])), area);
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -367,7 +371,7 @@ fn draw_queue_strip(f: &mut Frame, area: Rect, app: &App) {
         }
         Some(Err(e)) => {
             f.render_widget(
-                Paragraph::new(e.clone()).red().wrap(Wrap { trim: false }).block(block(format!("{} queue · {link}{back}", id.label()))),
+                Paragraph::new(e.clone()).fg(p::error()).wrap(Wrap { trim: false }).block(block(format!("{} queue · {link}{back}", id.label()))),
                 area,
             );
             return;
@@ -394,7 +398,7 @@ fn draw_queue_strip(f: &mut Frame, area: Rect, app: &App) {
             }
             c.push(Cell::from(r.title.clone()));
             let row = Row::new(c);
-            if mine { row.style(Style::new().bold().yellow()) } else { row }
+            if mine { row.style(Style::new().bold().fg(p::warn())) } else { row }
         })
         .collect();
     let (h, w) = if small {
@@ -431,36 +435,31 @@ fn item_queue_section(app: &App, item: i64) -> Option<Section> {
     (!kv.is_empty()).then(|| Section::kv("Queue (this item)", kv))
 }
 
+/// One line: the prompt being typed, else the last action's result, else a recent warning or
+/// error, else the keys.
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
-    let [l1, l2] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
     let mode = match app.input {
-        Some(Input::SearchQuery) => Some(format!("query> {}▏ (Enter search, Esc stop)", app.search.query)),
-        Some(Input::LibraryFilter) => Some(format!("filter> {}▏ (Enter keep, Esc clear)", app.lib.filter)),
-        Some(Input::LogFilter) => Some(format!("filter> {}▏ (Enter keep, Esc clear)", app.logs.filter)),
+        Some(Input::SearchQuery) => Some(format!(" query> {}▏ (Enter search, Esc stop)", app.search.query)),
+        Some(Input::LibraryFilter) => Some(format!(" filter> {}▏ (Enter keep, Esc clear)", app.lib.filter)),
+        Some(Input::LogFilter) => Some(format!(" filter> {}▏ (Enter keep, Esc clear)", app.logs.filter)),
         None => None,
     };
     let small = app.profile == Profile::Small;
-    let line1 = match mode {
-        Some(m) => Line::from(m.yellow()),
-        None if small && app.detail && app.tab != Tab::Media => Line::from("Esc back  n/e scroll  ? help".dark_gray()),
-        None if small && app.detail => Line::from(format!("Esc back  n/e scroll  {}", media_hints(app)).dark_gray()),
-        None => Line::from(format!("? help  T flow  q quit  {}", hints(app, app.tab)).dark_gray()),
-    };
-    f.render_widget(Paragraph::new(line1), l1);
-    let line2 = if let Some((msg, err, _)) = &app.flash {
-        Line::from(Span::styled(msg.clone(), if *err { Style::new().red() } else { Style::new().green() }))
-    } else if let Some(s) = app.status.get() {
-        Line::from(vec![
-            Span::styled(
-                format!("arrtui {} {} ", s.level, s.at.format("%H:%M:%S")),
-                level_style(if s.level == tracing::Level::ERROR { Level::Error } else { Level::Warn }),
-            ),
-            Span::raw(s.text),
-        ])
+    let recent = app.status.get().filter(|s| (chrono::Local::now() - s.at).num_seconds() < chrome::PROBLEM_SECS as i64);
+    let line = if let Some(m) = mode {
+        Line::from(m.fg(p::warn()))
+    } else if let Some((msg, err, _)) = &app.flash {
+        Line::from(Span::styled(format!(" {msg}"), Style::new().fg(if *err { p::error() } else { p::ok() })))
+    } else if let Some(s) = recent {
+        chrome::problem(&s.at.format("%H:%M:%S").to_string(), s.level, s.text)
+    } else if small && app.detail && app.tab != Tab::Media {
+        chrome::hints("Esc back  n/e scroll  ? help")
+    } else if small && app.detail {
+        chrome::hints(format!("Esc back  n/e scroll  {}", media_hints(app)))
     } else {
-        Line::from(Span::styled(format!("arrtui log: {}", app.log_dir.display()), Style::new().dark_gray()))
+        chrome::hints(format!("? help  T flow  q quit  {}", hints(app, app.tab)))
     };
-    f.render_widget(Paragraph::new(line2), l2);
+    f.render_widget(chrome::bar(line), area);
 }
 
 fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
@@ -523,12 +522,12 @@ fn draw_dashboard(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                 Cell::from(state.clone()).style(state_style(&active)),
             ];
             let _ = since;
-            let ver_style = if app.dash.summaries.get(&id).is_some_and(|r| r.is_err()) { Style::new().red() } else { Style::new() };
+            let ver_style = if app.dash.summaries.get(&id).is_some_and(|r| r.is_err()) { Style::new().fg(p::error()) } else { Style::new() };
             cells.push(Cell::from(ver).style(ver_style));
             if !small {
-                cells.push(Cell::from(health).style(if health_nonzero(app, id) { Style::new().yellow() } else { Style::new() }));
+                cells.push(Cell::from(health).style(if health_nonzero(app, id) { Style::new().fg(p::warn()) } else { Style::new() }));
             }
-            cells.push(Cell::from(failed.to_string()).style(if failed > 0 { Style::new().red().bold() } else { Style::new().dark_gray() }));
+            cells.push(Cell::from(failed.to_string()).style(if failed > 0 { Style::new().fg(p::error()).bold() } else { Style::new().fg(p::muted()) }));
             if !small {
                 let u = live.units.get(&id);
                 let last = |v: Option<&Vec<f64>>| v.and_then(|v| v.last().copied());
@@ -671,7 +670,7 @@ fn metric_block(f: &mut Frame, gfx: &mut Gfx, area: Rect, app: &App, at: chrono:
     for (k, (label, vals, color, fmt)) in rows.iter().enumerate().take(inner.height as usize) {
         let line = Rect { y: inner.y + k as u16, height: 1, ..inner };
         let [l, c, v] = Layout::horizontal([Constraint::Length(10), Constraint::Fill(1), Constraint::Length(26)]).areas(line);
-        f.render_widget(Paragraph::new(Span::styled(*label, Style::new().dark_gray())), l);
+        f.render_widget(Paragraph::new(Span::styled(*label, Style::new().fg(p::muted()))), l);
         let max = vals.iter().copied().fold(0.0, f64::max);
         let value = match vals.last() {
             Some(last) => format!("{} max {}", fmt.show(*last), fmt.show(max)),
@@ -773,11 +772,11 @@ fn counter_sections(app: &App, id: ServiceId) -> Vec<Section> {
 /// `htpc  load 2.10 1.83 1.51  cpu 6.2% ▂▃▂▅  ram 9.1 GiB / 30.0 GiB  / /data 109 GiB free of 915 GiB  card0 25% vcn 0%`
 fn draw_host_strip(f: &mut Frame, area: Rect, app: &App, live: &crate::metrics::AllSeries) {
     let Some(s) = app.metrics.last() else {
-        f.render_widget(Paragraph::new(" host: first sample pending".dark_gray()), area);
+        f.render_widget(Paragraph::new(" host: first sample pending".fg(p::muted())), area);
         return;
     };
     let h = &s.host;
-    let dim = |t: &str| Span::styled(t.to_string(), Style::new().dark_gray());
+    let dim = |t: &str| Span::styled(t.to_string(), Style::new().fg(p::muted()));
     let mut spans = vec![Span::styled(format!(" {} ", h.name), Style::new().bold()), dim(" load "), Span::raw(format!("{:.2} {:.2} {:.2}", h.load[0], h.load[1], h.load[2]))];
     spans.push(dim("  cpu "));
     spans.push(Span::raw(live.host.cpu.last().map(|c| format!("{c:.1}% ")).unwrap_or_default()));
@@ -869,9 +868,9 @@ fn poster_detail(
                     let id = src.as_ref().map(|s| s.key()).unwrap_or_default();
                     gfx.picture(f, prect, &id, img);
                 }
-                PosterState::Loading => f.render_widget(Paragraph::new("poster loading…".dark_gray()), prect),
+                PosterState::Loading => f.render_widget(Paragraph::new("poster loading…".fg(p::muted())), prect),
                 PosterState::Failed(e) => {
-                    lines.insert(0, Line::from(format!("poster: {e}").dark_gray()));
+                    lines.insert(0, Line::from(format!("poster: {e}").fg(p::muted())));
                 }
             }
             if matches!(st, PosterState::Failed(_)) {
@@ -885,7 +884,7 @@ fn poster_detail(
         _ => {
             if let Some(s) = &src {
                 let (PosterSrc::Local(_, u) | PosterSrc::Remote(u)) = s;
-                lines.push(Line::from(format!("poster: {u}").dark_gray()));
+                lines.push(Line::from(format!("poster: {u}").fg(p::muted())));
             }
             inner
         }
@@ -913,8 +912,8 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
         let [bar, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(area);
         let q = if app.search.query.is_empty() { "(press / to type)".to_string() } else { app.search.query.clone() };
         f.render_widget(
-            Paragraph::new(Line::from(vec![Span::styled(format!("{}  ", app.search.target.label()), Style::new().cyan()), Span::raw(q)]))
-                .block(block("Add — lookup")),
+            Paragraph::new(Line::from(vec![Span::styled(format!("{}  ", app.search.target.label()), Style::new().fg(p::info())), Span::raw(q)]))
+                .block(focused_block("Add — lookup")),
             bar,
         );
         rest
@@ -924,7 +923,7 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
         match &app.search.results {
             None if app.search.loading => f.render_widget(Paragraph::new("searching…").block(block("Results")), list),
             None => f.render_widget(Paragraph::new("").block(block("Results")), list),
-            Some(Err(e)) => f.render_widget(Paragraph::new(e.clone()).red().wrap(Wrap { trim: false }).block(block("Results")), list),
+            Some(Err(e)) => f.render_widget(Paragraph::new(e.clone()).fg(p::error()).wrap(Wrap { trim: false }).block(block("Results")), list),
             Some(Ok(items)) => {
                 let rows: Vec<Row> = items
                     .iter()
@@ -934,7 +933,7 @@ fn draw_add(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                             c.push(Cell::from(i.origin.clone()));
                             c.push(Cell::from(i.seasons.map(|s| s.to_string()).unwrap_or_default()));
                         }
-                        c.push(Cell::from(if i.in_library { "in library" } else { "" }).green());
+                        c.push(Cell::from(if i.in_library { "in library" } else { "" }).fg(p::ok()));
                         Row::new(c)
                     })
                     .collect();
@@ -1001,7 +1000,7 @@ fn draw_add_form(f: &mut Frame, form: &AddForm) {
     let area = centered(f.area(), 72, form.fields().len() as u16 + 8);
     f.render_widget(Clear, area);
     let mut lines = vec![Line::from(vec![
-        Span::styled(form.target.label(), Style::new().cyan()),
+        Span::styled(form.target.label(), Style::new().fg(p::info())),
         Span::raw(match form.item.year {
             Some(y) => format!("  {} ({y})", form.item.title),
             None => format!("  {}", form.item.title),
@@ -1010,7 +1009,7 @@ fn draw_add_form(f: &mut Frame, form: &AddForm) {
     lines.push(Line::default());
     match &form.opts {
         None => lines.push(Line::from("loading quality profiles and root folders…")),
-        Some(Err(e)) => lines.push(Line::from(e.clone()).red()),
+        Some(Err(e)) => lines.push(Line::from(e.clone()).fg(p::error())),
         Some(Ok(o)) => {
             let profile = |v: &[crate::model::Profile], i: usize| v.get(i).map(|p| format!("{} (id {})", p.name, p.id)).unwrap_or("(none)".into());
             for (i, field) in form.fields().iter().enumerate() {
@@ -1024,7 +1023,7 @@ fn draw_add_form(f: &mut Frame, form: &AddForm) {
                     Field::Submit => continue,
                 };
                 let st = if form.field == i { hl() } else { Style::new() };
-                lines.push(Line::from(vec![Span::styled(format!("{k:>16}  "), Style::new().dark_gray()), Span::styled(format!("◀ {v} ▶"), st)]));
+                lines.push(Line::from(vec![Span::styled(format!("{k:>16}  "), Style::new().fg(p::muted())), Span::styled(format!("◀ {v} ▶"), st)]));
             }
             lines.push(Line::default());
             let st = if form.current() == Field::Submit { hl().bold() } else { Style::new().bold() };
@@ -1035,12 +1034,12 @@ fn draw_add_form(f: &mut Frame, form: &AddForm) {
     if let Some(r) = &form.result {
         lines.push(Line::default());
         lines.push(match r {
-            Ok(s) => Line::from(format!("{s}  (Enter/Esc close)")).green(),
-            Err(e) => Line::from(e.clone()).red(),
+            Ok(s) => Line::from(format!("{s}  (Enter/Esc close)")).fg(p::ok()),
+            Err(e) => Line::from(e.clone()).fg(p::error()),
         });
     }
-    lines.push(Line::from("n/e field  h/i change  Enter next/submit  Esc close".dark_gray()));
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block("Add")), area);
+    lines.push(Line::from("n/e field  h/i change  Enter next/submit  Esc close".fg(p::muted())));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(focused_block("Add")), area);
 }
 
 fn draw_library(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
@@ -1050,7 +1049,7 @@ fn draw_library(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
     let p = with_queue_strip(f, app, p);
     if let Some(Err(e)) = app.lib.data.get(&id) {
         let e = e.clone();
-        f.render_widget(Paragraph::new(e).red().wrap(Wrap { trim: false }).block(block(format!("{} library", id.label()))), area);
+        f.render_widget(Paragraph::new(e).fg(p::error()).wrap(Wrap { trim: false }).block(block(format!("{} library", id.label()))), area);
         return;
     }
     let items: Vec<crate::model::LibItem> = app.lib_filtered().into_iter().cloned().collect();
@@ -1138,13 +1137,13 @@ fn draw_library(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
 }
 
 fn mon(on: bool) -> Cell<'static> {
-    if on { Cell::from("●").green() } else { Cell::from("○").dark_gray() }
+    if on { Cell::from("●").fg(p::ok()) } else { Cell::from("○").fg(p::muted()) }
 }
 
 fn file_cell(f: Option<&crate::model::FileInfo>) -> Cell<'static> {
     match f {
         Some(f) => Cell::from(format!("{} {}", f.quality, human_bytes(f.size))),
-        None => Cell::from("missing").dark_gray(),
+        None => Cell::from("missing").fg(p::muted()),
     }
 }
 
@@ -1180,9 +1179,9 @@ fn with_marks<'a>(
         .enumerate()
         .map(|(k, mut c)| {
             let marked = ids.get(k).is_some_and(|id| marks.contains(id));
-            c.insert(0, if marked { Cell::from("▌").yellow() } else { Cell::from(" ") });
+            c.insert(0, if marked { Cell::from("▌").fg(p::warn()) } else { Cell::from(" ") });
             let r = Row::new(c);
-            if marked { r.style(Style::new().yellow()) } else { r }
+            if marked { r.style(Style::new().fg(p::warn())) } else { r }
         })
         .collect();
     (rows, widths, header)
@@ -1191,8 +1190,8 @@ fn with_marks<'a>(
 /// A list that is loading or failed, in place of a table.
 fn placeholder(f: &mut Frame, area: Rect, title: String, state: Option<&String>, loading: &str) {
     let p = match state {
-        Some(e) => Paragraph::new(e.clone()).red(),
-        None => Paragraph::new(loading.to_string()).dark_gray(),
+        Some(e) => Paragraph::new(e.clone()).fg(p::error()),
+        None => Paragraph::new(loading.to_string()).fg(p::muted()),
     };
     f.render_widget(p.wrap(Wrap { trim: false }).block(block(title)), area);
 }
@@ -1379,7 +1378,7 @@ fn draw_depth(f: &mut Frame, area: Rect, app: &mut App) {
                         ]
                     };
                     for r in v {
-                        let ok = if r.approved { Cell::from("✓").green() } else { Cell::from("✗").red() };
+                        let ok = if r.approved { Cell::from("✓").fg(p::ok()) } else { Cell::from("✗").fg(p::error()) };
                         let mut c = vec![ok, Cell::from(r.quality.clone()), Cell::from(human_bytes(r.size))];
                         if !small {
                             c.push(Cell::from(age(r.age_hours)));
@@ -1413,7 +1412,7 @@ fn draw_depth(f: &mut Frame, area: Rect, app: &mut App) {
                             rj.row(vec![x.clone()]);
                         }
                         facts.push(rj);
-                        extra.push(Line::from(format!("guid: {}", r.guid).dark_gray()));
+                        extra.push(Line::from(format!("guid: {}", r.guid).fg(p::muted())));
                     }
                 }
                 Some(Err(e)) => problem = Some((Some(e.clone()), "")),
@@ -1502,7 +1501,7 @@ fn draw_queue(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
                     c.push(Cell::from(r.eta.clone()));
                 }
                 let warn = r.messages.iter().any(|m| !m.starts_with("nzo_id") && !m.starts_with("storage"));
-                Row::new(c).style(if warn { Style::new().yellow() } else { Style::new() })
+                Row::new(c).style(if warn { Style::new().fg(p::warn()) } else { Style::new() })
             })
             .collect();
         let (h, w) = if small {
@@ -1666,7 +1665,7 @@ fn draw_logs(f: &mut Frame, area: Rect, app: &mut App, gfx: &mut Gfx) {
             lines.push(Line::default());
             lines.push(Line::from(
                 format!("journalctl -u {} --since '{}'", g.units.first().cloned().unwrap_or_default(), g.first.format("%Y-%m-%d %H:%M:%S"))
-                    .dark_gray(),
+                    .fg(p::muted()),
             ));
         }
         app.logs.selected = sel;
@@ -1756,23 +1755,23 @@ fn draw_config(f: &mut Frame, area: Rect, app: &mut App) {
     if let Some(list) = list {
         let rows: Vec<Row> = ServiceId::ALL.iter().map(|s| Row::new(vec![s.label()])).collect();
         let mut ts = TableState::default().with_selected(Some(app.conf.idx));
-        f.render_stateful_widget(Table::new(rows, [Constraint::Fill(1)]).row_highlight_style(hl()).block(block("Service")), list, &mut ts);
+        f.render_stateful_widget(Table::new(rows, [Constraint::Fill(1)]).row_highlight_style(hl()).block(focused_block("Service")), list, &mut ts);
     }
     let Some(det) = det else { return };
 
     if app.conf.show_diff {
         let lines: Vec<Line> = match &app.conf.diff {
             None => vec![Line::from("running git diff…")],
-            Some(Err(e)) => vec![Line::from(e.clone()).red()],
+            Some(Err(e)) => vec![Line::from(e.clone()).fg(p::error())],
             Some(Ok(l)) => l
                 .iter()
                 .map(|s| {
                     let st = if s.starts_with('+') && !s.starts_with("+++") {
-                        Style::new().green()
+                        Style::new().fg(p::ok())
                     } else if s.starts_with('-') && !s.starts_with("---") {
-                        Style::new().red()
+                        Style::new().fg(p::error())
                     } else if s.starts_with("@@") || s.starts_with('$') {
-                        Style::new().cyan()
+                        Style::new().fg(p::info())
                     } else {
                         Style::new()
                     };
@@ -1856,6 +1855,6 @@ fn draw_help(f: &mut Frame, app: &App, gfx: &Gfx) {
     lines.push(Line::from(format!("  settings:    {}", crate::config::Config::path().display())));
     lines.push(Line::from(format!("  api key:     {}", app.cfg.api_key_file.display())));
     lines.push(Line::default());
-    lines.push(Line::from("any key closes".dark_gray()));
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block("Help")), area);
+    lines.push(Line::from("any key closes".fg(p::muted())));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(focused_block("Help")), area);
 }

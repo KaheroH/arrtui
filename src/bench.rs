@@ -250,7 +250,7 @@ fn draw_case(f: &mut ratatui::Frame, g: &mut Gfx, case: Case, d: &Data, poster: 
             let r = Rect::new(1, 1, 18.min(a.width), 13.min(a.height));
             let drawn = poster.is_some_and(|p| g.picture(f, r, &d.poster_id, p));
             if !drawn {
-                f.render_widget(Paragraph::new(format!("poster: /MediaCover/{}/poster-250.jpg", d.poster_id)).dark_gray(), r);
+                f.render_widget(Paragraph::new(format!("poster: /MediaCover/{}/poster-250.jpg", d.poster_id)).fg(palette::tui::muted()), r);
             }
         }
 

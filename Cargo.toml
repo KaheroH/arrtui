@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "99bb1b883fa01612dc33de47a8fab099aba9cbc6" }
+flowmap = { git = "https://github.com/KaheroH/flowmap", rev = "ee22d04ad9e552aa19c360ce0dfbe243b499c073" }
 chrono = "0.4.46"
 color-eyre = "0.6.5"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
